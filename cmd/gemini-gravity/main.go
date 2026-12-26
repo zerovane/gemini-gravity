@@ -6,7 +6,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -43,11 +45,15 @@ func main() {
 		case "doctor":
 			runDoctor()
 			return
+		case "uninstall":
+			purge := len(os.Args) > 2 && os.Args[2] == "--purge"
+			runUninstall(purge)
+			return
 		case "version":
 			fmt.Printf("%s %s\n", mcp.ServerName, mcp.ServerVersion)
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | status | reload | doctor | version\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
 			os.Exit(2)
 		}
 	}
@@ -176,3 +182,26 @@ func runDoctor() {
 	b, _ := json.MarshalIndent(report, "", "  ")
 	fmt.Println(string(b))
 }
+
+func runUninstall(purge bool) {
+	paths := config.ResolvePaths()
+	home, _ := os.UserHomeDir()
+	plistPath := filepath.Join(home, "Library", "LaunchAgents", "com.gemini-gravity.daemon.plist")
+	binPath := filepath.Join(home, ".local", "bin", "gemini-gravity")
+	shortBin := filepath.Join(home, ".local", "bin", "ggrav")
+
+	uid := os.Getuid()
+	_ = exec.Command("/bin/launchctl", "bootout", fmt.Sprintf("gui/%d/com.gemini-gravity.daemon", uid)).Run()
+	_ = os.Remove(plistPath)
+	_ = os.Remove(paths.SocketPath)
+	_ = os.Remove(binPath)
+	_ = os.Remove(shortBin)
+
+	if purge {
+		_ = os.RemoveAll(paths.HomeDir)
+		fmt.Printf("Uninstalled gemini-gravity and purged %s.\n", paths.HomeDir)
+	} else {
+		fmt.Printf("Uninstalled gemini-gravity daemon & binaries (kept %s; pass --purge to remove).\n", paths.HomeDir)
+	}
+}
+

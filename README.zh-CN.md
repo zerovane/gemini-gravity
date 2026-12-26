@@ -58,12 +58,12 @@ cd gemini-gravity
 | `fs_search` | Slow | 只读 | 基于 `ripgrep`（无 `rg` 时自动降级原生搜索）的代码检索 |
 | `fs_read` | Fast | 只读 | 按行号范围分页读取文件，返回带行号文本与 12 位 `file_hash` |
 | `git_status_diff` | Fast | 只读 | 查看工作区 `git status --short` 与精简 Diff |
-| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 精确打补丁，自动生成回滚快照 `snapshot_id` |
+| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块（`edits_json`）原子补丁，自动生成回滚快照 `snapshot_id` |
 | `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损恢复文件 |
 | `term_run` | Slow | 执行 | 在 macOS PTY 中执行命令；10 秒内结束直接返回，超时或 `background=true` 自动转常驻后台会话 |
 | `term_wait` | Slow | 只读 | 按 `cursor` 增量拉取终端输出或等待退出（单次最多等待 18 秒，彻底避开 25 秒超时） |
 | `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（整组 `-PGID` 清理不留僵尸进程） |
-| `hub_list` | Fast | 只读 | 毫秒级列出 `mcp.json` 中配置的下游本地 MCP 服务与缓存工具清单 |
+| `hub_list` | Fast | 只读 | 毫秒级列出或按 `query` 搜索 `mcp.json` 中缓存的下游 MCP 工具（大规模工具集自动紧凑概览防截断） |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
 | `hub_call` | Slow | 执行 | 路由调用下游本地 `stdio` MCP 工具（按需懒启动 + 空闲自动回收） |
 
@@ -86,11 +86,12 @@ cd gemini-gravity
 }
 ```
 
-修改配置后无需重启 Gemini，终端执行热重载即可：
+`mcp.json`（含软连接目标文件）发生变更后会在下一次 `hub_*` 调用时自动热加载，也可手动执行重载、自检或一键卸载：
 
 ```bash
 ~/.local/bin/ggrav reload
 ~/.local/bin/ggrav status
+~/.local/bin/ggrav uninstall          # 默认保留 ~/.gemini-gravity 配置与快照（加 --purge 彻底清空）
 ```
 
 ## 打包与发布

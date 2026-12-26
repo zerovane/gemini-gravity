@@ -227,3 +227,46 @@ func TestUnixSocketDaemonAndMCPStdio(t *testing.T) {
 		t.Fatal("did not receive tools/list response")
 	}
 }
+
+func TestMultiHunkWriterPatchAndRevert(t *testing.T) {
+	_, workspace, router := setupTestEnv(t)
+	ctx := context.Background()
+
+	target := filepath.Join(workspace, "multi.txt")
+	res := router.CallTool(ctx, "writer_patch", map[string]any{
+		"path":     target,
+		"create":   true,
+		"new_text": "alpha\nbeta\ngamma\ndelta\n",
+	})
+	if res.IsError {
+		t.Fatalf("create failed: %s", res.Content[0].Text)
+	}
+
+	readRes := router.CallTool(ctx, "fs_read", map[string]any{"path": target})
+	hash, _ := readRes.Meta["file_hash"].(string)
+
+	patchRes := router.CallTool(ctx, "writer_patch", map[string]any{
+		"path":       target,
+		"file_hash":  hash,
+		"edits_json": `[{"old_text":"alpha","new_text":"ALPHA"},{"old_text":"delta","new_text":"DELTA"}]`,
+	})
+	if patchRes.IsError {
+		t.Fatalf("multi-hunk patch failed: %s", patchRes.Content[0].Text)
+	}
+	snapID, _ := patchRes.Meta["snapshot_id"].(string)
+
+	got, _ := os.ReadFile(target)
+	if string(got) != "ALPHA\nbeta\ngamma\nDELTA\n" {
+		t.Fatalf("unexpected patched content: %q", string(got))
+	}
+
+	revRes := router.CallTool(ctx, "writer_revert", map[string]any{"snapshot_id": snapID})
+	if revRes.IsError {
+		t.Fatalf("revert failed: %s", revRes.Content[0].Text)
+	}
+	restored, _ := os.ReadFile(target)
+	if string(restored) != "alpha\nbeta\ngamma\ndelta\n" {
+		t.Fatalf("unexpected restored content: %q", string(restored))
+	}
+}
+

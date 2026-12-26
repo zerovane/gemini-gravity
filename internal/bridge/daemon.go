@@ -45,6 +45,7 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 	fsProv := fs.NewProvider(guard, paths.SnapshotsDir, bus)
 	ptyProv := pty.NewProvider(guard, paths.PTYLogsDir, bus)
 	hubProv := mcphub.NewProvider(guard, mcpCfg, paths.MCPCacheFile)
+	hubProv.SetConfigFile(paths.MCPConfigFile)
 
 	r := &Router{
 		paths:     paths,

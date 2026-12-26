@@ -65,12 +65,12 @@ cd gemini-gravity
 | `fs_search` | Slow | `readOnly` | Ripgrep-backed code search with native pure-Go fallback |
 | `fs_read` | Fast | `readOnly` | 1-indexed line-range reader returning numbered lines + `file_hash` |
 | `git_status_diff` | Fast | `readOnly` | Concise `git status --short` and unified working-tree or staged diff |
-| `writer_patch` | Fast | Write | Atomic create or exact search/replace with `file_hash` check + auto snapshot |
+| `writer_patch` | Fast | Write | Atomic create or single/multi-hunk (`edits_json`) patch with `file_hash` check + auto snapshot |
 | `writer_revert` | Fast | Write | Instant file rollback using `snapshot_id` |
 | `term_run` | Slow | Exec | Execute command in macOS PTY; promotes to async background session after 10s |
 | `term_wait` | Slow | `readOnly` | Wait up to 18s for incremental output (`cursor`) or process exit |
 | `term_input` | Fast | Exec | Send stdin text, `CTRL_C`, or `STOP` (kills full `-PGID` process group) |
-| `hub_list` | Fast | `readOnly` | List downstream local MCP servers & cached tools (`<1ms`, `refresh=true` to re-probe) |
+| `hub_list` | Fast | `readOnly` | List/search (`query`) downstream local MCP servers & cached tools (`<1ms`, auto compact summary for large hubs) |
 | `hub_schema` | Fast | `readOnly` | Inspect full JSON input schema for `server.tool` |
 | `hub_call` | Slow | Exec | Call downstream local `stdio` MCP tool (lazy spawn + idle TTL eviction) |
 
@@ -93,11 +93,12 @@ Runtime files live in `~/.gemini-gravity/` (`0700` permissions):
 }
 ```
 
-After editing `config.json` or `mcp.json`, hot-reload without restarting Gemini:
+Changes to `mcp.json` (including symlinked configs) are auto-detected on the next `hub_*` call, or you can force an immediate reload / uninstall:
 
 ```bash
 ~/.local/bin/ggrav reload
 ~/.local/bin/ggrav status
+~/.local/bin/ggrav uninstall          # keeps ~/.gemini-gravity config & snapshots (add --purge to remove all)
 ```
 
 ## Packaging a Release

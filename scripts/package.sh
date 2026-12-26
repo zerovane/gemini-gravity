@@ -37,9 +37,17 @@ PLIST_PATH="${PLIST_DIR}/com.gemini-gravity.daemon.plist"
 LOG_DIR="${HOME}/.gemini-gravity/logs"
 
 mkdir -p "${INSTALL_DIR}" "${PLIST_DIR}" "${LOG_DIR}"
-cp "${DIR}/gemini-gravity" "${BIN_PATH}"
-chmod 755 "${BIN_PATH}"
-xattr -cr "${BIN_PATH}" 2>/dev/null || true
+TMP_BIN="${BIN_PATH}.tmp.$$"
+cp "${DIR}/gemini-gravity" "${TMP_BIN}"
+chmod 755 "${TMP_BIN}"
+xattr -cr "${TMP_BIN}" 2>/dev/null || true
+SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}' || true)"
+if [[ -n "${SIGN_ID}" ]]; then
+  codesign -s "${SIGN_ID}" -f -i "com.gemini-gravity.daemon" "${TMP_BIN}" 2>/dev/null || codesign -s - -f -i "com.gemini-gravity.daemon" "${TMP_BIN}"
+else
+  codesign -s - -f -i "com.gemini-gravity.daemon" "${TMP_BIN}" 2>/dev/null || true
+fi
+mv -f "${TMP_BIN}" "${BIN_PATH}"
 ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
 
 cat > "${PLIST_PATH}" <<PLIST
@@ -77,6 +85,21 @@ echo "  Name:    gemini-gravity"
 echo "  Command: ${BIN_PATH} --transport stdio"
 EOF
   chmod +x "${stage_dir}/Install-Gemini-Gravity.command"
+
+  cat > "${stage_dir}/Uninstall-Gemini-Gravity.command" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+PLIST_PATH="${HOME}/Library/LaunchAgents/com.gemini-gravity.daemon.plist"
+BIN_PATH="${HOME}/.local/bin/gemini-gravity"
+SHORT_BIN="${HOME}/.local/bin/ggrav"
+DATA_DIR="${HOME}/.gemini-gravity"
+
+launchctl bootout "gui/$(id -u)/com.gemini-gravity.daemon" 2>/dev/null || true
+rm -f "${PLIST_PATH}" "${DATA_DIR}/run/bridge.sock" "${BIN_PATH}" "${SHORT_BIN}"
+echo "Uninstalled gemini-gravity daemon and binaries (kept config/snapshots in ${DATA_DIR})."
+EOF
+  chmod +x "${stage_dir}/Uninstall-Gemini-Gravity.command"
 
   (cd "${DIST_DIR}" && tar -czf "${pkg_name}.tar.gz" "${pkg_name}")
   rm -rf "${stage_dir}"

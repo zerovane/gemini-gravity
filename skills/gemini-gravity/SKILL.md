@@ -16,16 +16,16 @@ When working on local codebases or running local tasks through `gemini-gravity`,
 - For multi-file refactors or architecture changes, present a concise plan (target files, key changes, verification steps) and wait for user confirmation before calling `writer_patch`.
 
 ## 3. Safe Atomic Patching & Rollback
-- Always use `writer_patch` with the latest `file_hash` from `fs_read` and a unique `old_text` block.
+- Always use `writer_patch` with the latest `file_hash` from `fs_read` and a unique `old_text` block (or `edits_json` to apply multiple non-contiguous edits to the same file atomically in one call).
 - Keep track of the returned `snapshot_id` for each edited file so you can immediately call `writer_revert` if the user wants to undo a step.
 
 ## 4. Persistent PTY & Long-Running Commands (No 25s Timeouts)
-- Run builds, tests, or scripts with `term_run`.
+- Run builds, tests, or scripts with `term_run` (developer CLI directories like `~/.local/bin`, `~/.npm-global/bin`, `~/go/bin`, `~/.cargo/bin`, and `/opt/homebrew/bin` are automatically on `PATH`).
 - If a command promotes to async (`status: "running"`), continue polling with `term_wait` using the returned `session_id` and `cursor` (with `wait_seconds: 15`) instead of re-running the command.
 - For dev servers or watchers, pass `background: true`, inspect logs with `term_wait`, and stop cleanly with `term_input(signal: "STOP")` when done.
 
 ## 5. Downstream Local MCP Hub
-- Call `hub_list` first to see available local MCP servers and tools (cached, `<1ms`).
+- Call `hub_list` first to see available local MCP servers and tools (cached, `<1ms`). When many tools are registered, pass `server: "<name>"` or `query: "<keyword>"` to inspect specific tools without hitting payload limits.
 - Call `hub_schema` for a specific `server.tool` before invoking `hub_call`.
 
 ## 6. Clean Handoff

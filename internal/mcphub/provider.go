@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -59,86 +59,7 @@ type jsonRPCResp struct {
 }
 
 func resolveCommandAndEnv(rawCmd string, extraEnv map[string]string) (string, []string, error) {
-	home, _ := os.UserHomeDir()
-	candidates := []string{}
-	if home != "" {
-		candidates = append(candidates,
-			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".npm-global", "bin"),
-			filepath.Join(home, "go", "bin"),
-			filepath.Join(home, ".cargo", "bin"),
-		)
-	}
-	candidates = append(candidates,
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		"/bin",
-		"/usr/sbin",
-		"/sbin",
-	)
-	if p, ok := extraEnv["PATH"]; ok && p != "" {
-		candidates = append(candidates, filepath.SplitList(p)...)
-	}
-	if p := os.Getenv("PATH"); p != "" {
-		candidates = append(candidates, filepath.SplitList(p)...)
-	}
-
-	seen := make(map[string]bool, len(candidates))
-	dedup := make([]string, 0, len(candidates))
-	for _, dir := range candidates {
-		dir = strings.TrimSpace(dir)
-		if dir == "" || seen[dir] {
-			continue
-		}
-		seen[dir] = true
-		dedup = append(dedup, dir)
-	}
-	fullPath := strings.Join(dedup, string(os.PathListSeparator))
-
-	overrides := make(map[string]string, len(extraEnv)+1)
-	for k, v := range extraEnv {
-		if k != "PATH" {
-			overrides[k] = v
-		}
-	}
-	overrides["PATH"] = fullPath
-
-	baseEnv := os.Environ()
-	env := make([]string, 0, len(baseEnv)+len(overrides))
-	for _, kv := range baseEnv {
-		eq := strings.IndexByte(kv, '=')
-		if eq <= 0 {
-			continue
-		}
-		key := kv[:eq]
-		if _, overridden := overrides[key]; overridden {
-			continue
-		}
-		env = append(env, kv)
-	}
-	for k, v := range overrides {
-		env = append(env, k+"="+v)
-	}
-
-	cmdPath := config.ExpandHome(strings.TrimSpace(rawCmd))
-	if strings.Contains(cmdPath, "/") {
-		if info, err := os.Stat(cmdPath); err != nil || info.IsDir() {
-			return "", nil, fmt.Errorf("executable not found: %s", cmdPath)
-		}
-		return cmdPath, env, nil
-	}
-	for _, dir := range dedup {
-		full := filepath.Join(dir, cmdPath)
-		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return full, env, nil
-		}
-	}
-	resolved, err := exec.LookPath(cmdPath)
-	if err != nil {
-		return "", nil, fmt.Errorf("executable %q not found in PATH", cmdPath)
-	}
-	return resolved, env, nil
+	return config.ResolveExecutable(rawCmd, extraEnv)
 }
 
 func startStdioClient(name string, cfg config.MCPServerConfig) (*stdioClient, error) {
@@ -340,14 +261,17 @@ type managedServer struct {
 
 // Provider manages downstream local stdio MCP servers with lazy spawn, schema cache, and idle TTL eviction.
 type Provider struct {
-	guard     *policy.Guard
-	cacheFile string
+	guard         *policy.Guard
+	cacheFile     string
+	mcpConfigFile string
 
-	mu      sync.Mutex
-	configs map[string]config.MCPServerConfig
-	active  map[string]*managedServer
-	cache   map[string][]DownstreamTool
-	stopCh  chan struct{}
+	mu          sync.Mutex
+	lastModTime time.Time
+	configs     map[string]config.MCPServerConfig
+	active      map[string]*managedServer
+	cache       map[string][]DownstreamTool
+	spawnLocks  sync.Map // map[string]*sync.Mutex
+	stopCh      chan struct{}
 }
 
 func NewProvider(guard *policy.Guard, mcpCfg *config.MCPConfig, cacheFile string) *Provider {
@@ -369,6 +293,66 @@ func NewProvider(guard *policy.Guard, mcpCfg *config.MCPConfig, cacheFile string
 
 func (p *Provider) Name() string { return "mcphub" }
 
+// SetConfigFile enables automatic mtime-based hot reload of mcp.json (including symlink targets).
+func (p *Provider) SetConfigFile(path string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.mcpConfigFile = path
+	if info, err := os.Stat(path); err == nil {
+		p.lastModTime = info.ModTime()
+	}
+}
+
+func (p *Provider) maybeAutoReload() {
+	p.mu.Lock()
+	cfgPath := p.mcpConfigFile
+	lastMod := p.lastModTime
+	p.mu.Unlock()
+	if cfgPath == "" {
+		return
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.ModTime().Equal(lastMod) {
+		return
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return
+	}
+	var parsed config.MCPConfig
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return
+	}
+	if parsed.MCPServers == nil {
+		parsed.MCPServers = map[string]config.MCPServerConfig{}
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if info.ModTime().Equal(p.lastModTime) {
+		return
+	}
+	p.lastModTime = info.ModTime()
+	cacheDirty := false
+	for name, oldCfg := range p.configs {
+		newCfg, exists := parsed.MCPServers[name]
+		if !exists || newCfg.Disabled || !reflect.DeepEqual(oldCfg, newCfg) {
+			if ms, running := p.active[name]; running {
+				_ = ms.client.Close()
+				delete(p.active, name)
+			}
+			if !exists || !reflect.DeepEqual(oldCfg, newCfg) {
+				delete(p.cache, name)
+				cacheDirty = true
+			}
+		}
+	}
+	p.configs = parsed.MCPServers
+	if cacheDirty {
+		p.saveCacheLocked()
+	}
+}
+
 func (p *Provider) Reload(mcpCfg *config.MCPConfig) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -380,6 +364,11 @@ func (p *Provider) Reload(mcpCfg *config.MCPConfig) {
 		p.configs = mcpCfg.MCPServers
 	} else {
 		p.configs = map[string]config.MCPServerConfig{}
+	}
+	if p.mcpConfigFile != "" {
+		if info, err := os.Stat(p.mcpConfigFile); err == nil {
+			p.lastModTime = info.ModTime()
+		}
 	}
 	p.cache = map[string][]DownstreamTool{}
 	p.saveCacheLocked()
@@ -412,14 +401,16 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
 			Name:        "hub_list",
-			Description: "List configured downstream local MCP servers and their cached tools (<1ms, no cold start). Set refresh=true to probe a server live.",
+			Description: "List configured downstream local MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"server":  map[string]any{"type": "string", "description": "Optional server name to filter"},
-					"refresh": map[string]any{"type": "boolean", "description": "Probe server live to refresh cached tools"},
+					"server":  map[string]any{"type": "string", "description": "Optional server name to inspect all tools of one server"},
+					"query":   map[string]any{"type": "string", "description": "Optional keyword to search tool names and descriptions across all servers"},
+					"detail":  map[string]any{"type": "boolean", "description": "List full descriptions for all tools even when >40 tools are cached"},
+					"refresh": map[string]any{"type": "boolean", "description": "Probe server(s) live to refresh cached tools"},
 				},
 			},
 		},
@@ -454,6 +445,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 }
 
 func (p *Provider) Call(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error) {
+	p.maybeAutoReload()
 	switch toolName {
 	case "hub_list":
 		return p.handleList(ctx, args)
@@ -468,6 +460,9 @@ func (p *Provider) Call(ctx context.Context, toolName string, args map[string]an
 
 func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
 	filterServer, _ := args["server"].(string)
+	query := strings.TrimSpace(strVal(args, "query"))
+	qLower := strings.ToLower(query)
+	detail, _ := args["detail"].(bool)
 	refresh, _ := args["refresh"].(bool)
 
 	p.mu.Lock()
@@ -490,12 +485,20 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 		return protocol.TextResult("No downstream MCP servers configured in ~/.gemini-gravity/mcp.json.", map[string]any{"servers": 0}), nil
 	}
 
-	sections := make([]string, len(names))
+	type srvResult struct {
+		name       string
+		remoteHTTP bool
+		state      string
+		tools      []DownstreamTool
+		err        error
+	}
+
+	results := make([]srvResult, len(names))
 	var wg sync.WaitGroup
 	for idx, name := range names {
 		cfg := cfgsSnap[name]
 		if strings.TrimSpace(cfg.Command) == "" && strings.TrimSpace(cfg.URL) != "" {
-			sections[idx] = fmt.Sprintf("- %s [remote-http] (skipped: local stdio hub)\n", name)
+			results[idx] = srvResult{name: name, remoteHTTP: true}
 			continue
 		}
 		wg.Add(1)
@@ -512,29 +515,93 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 			if running {
 				state = "running"
 			}
-			if err != nil {
-				sections[i] = fmt.Sprintf("- %s [%s] error: %v\n", srvName, state, err)
-				return
-			}
-			var b strings.Builder
-			b.WriteString(fmt.Sprintf("- %s [%s] (%d tools):\n", srvName, state, len(tools)))
-			for _, t := range tools {
-				desc := t.Description
-				if len(desc) > 100 {
-					desc = desc[:100] + "..."
+			if qLower != "" && err == nil {
+				filtered := make([]DownstreamTool, 0, len(tools))
+				for _, t := range tools {
+					hay := strings.ToLower(srvName + "." + t.Name + " " + t.Description)
+					if strings.Contains(hay, qLower) {
+						filtered = append(filtered, t)
+					}
 				}
-				b.WriteString(fmt.Sprintf("  - %s.%s: %s\n", srvName, t.Name, desc))
+				tools = filtered
 			}
-			sections[i] = b.String()
+			results[i] = srvResult{name: srvName, state: state, tools: tools, err: err}
 		}(idx, name)
 	}
 	wg.Wait()
 
-	var sb strings.Builder
-	for _, sec := range sections {
-		sb.WriteString(sec)
+	totalTools := 0
+	for _, r := range results {
+		totalTools += len(r.tools)
 	}
-	return protocol.TextResult(sb.String(), map[string]any{"servers": len(names)}), nil
+	compactMode := filterServer == "" && qLower == "" && !detail && totalTools > 40
+
+	var sb strings.Builder
+	shown := 0
+	for _, r := range results {
+		if r.remoteHTTP {
+			if qLower == "" {
+				sb.WriteString(fmt.Sprintf("- %s [remote-http] (skipped: local stdio hub)\n", r.name))
+				shown++
+			}
+			continue
+		}
+		if r.err != nil {
+			if qLower == "" || strings.Contains(strings.ToLower(r.name), qLower) {
+				sb.WriteString(fmt.Sprintf("- %s [%s] error: %v\n", r.name, r.state, r.err))
+				shown++
+			}
+			continue
+		}
+		if qLower != "" && len(r.tools) == 0 {
+			continue
+		}
+		shown++
+		if compactMode {
+			const previewCap = 5
+			limit := len(r.tools)
+			if limit > previewCap {
+				limit = previewCap
+			}
+			samples := make([]string, 0, limit)
+			for i := 0; i < limit; i++ {
+				samples = append(samples, r.tools[i].Name)
+			}
+			if len(r.tools) == 0 {
+				sb.WriteString(fmt.Sprintf("- %s [%s] (0 cached tools — pass refresh=true to probe)\n", r.name, r.state))
+			} else if len(r.tools) > previewCap {
+				sb.WriteString(fmt.Sprintf("- %s [%s] (%d tools): %s (+%d more)\n",
+					r.name, r.state, len(r.tools), strings.Join(samples, ", "), len(r.tools)-previewCap))
+			} else {
+				sb.WriteString(fmt.Sprintf("- %s [%s] (%d tools): %s\n",
+					r.name, r.state, len(r.tools), strings.Join(samples, ", ")))
+			}
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("- %s [%s] (%d tools):\n", r.name, r.state, len(r.tools)))
+		for _, t := range r.tools {
+			desc := strings.ReplaceAll(strings.TrimSpace(t.Description), "\n", " ")
+			if len(desc) > 100 {
+				desc = desc[:100] + "..."
+			}
+			sb.WriteString(fmt.Sprintf("  - %s.%s: %s\n", r.name, t.Name, desc))
+		}
+	}
+
+	if qLower != "" && shown == 0 {
+		return protocol.TextResult(fmt.Sprintf("No downstream MCP tools matched query %q.", query), map[string]any{"servers": 0, "tools": 0}), nil
+	}
+	if compactMode {
+		sb.WriteString(fmt.Sprintf("\nTotal: %d servers, %d cached tools. Pass server=\"<name>\" or query=\"<keyword>\" to inspect specific tools.\n", len(names), totalTools))
+	}
+	return protocol.TextResult(sb.String(), map[string]any{"servers": len(names), "tools": totalTools, "compact": compactMode}), nil
+}
+
+func strVal(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return v
+	}
+	return ""
 }
 
 func (p *Provider) handleSchema(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
@@ -619,7 +686,16 @@ func (p *Provider) getTools(ctx context.Context, serverName string, refresh bool
 	return filterTools(tools, cfg), true, nil
 }
 
+func (p *Provider) lockForServer(serverName string) *sync.Mutex {
+	val, _ := p.spawnLocks.LoadOrStore(serverName, &sync.Mutex{})
+	return val.(*sync.Mutex)
+}
+
 func (p *Provider) ensureClient(serverName string) (DownstreamClient, config.MCPServerConfig, error) {
+	spawnMu := p.lockForServer(serverName)
+	spawnMu.Lock()
+	defer spawnMu.Unlock()
+
 	p.mu.Lock()
 	cfg, ok := p.configs[serverName]
 	if !ok || cfg.Disabled {

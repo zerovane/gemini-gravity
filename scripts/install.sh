@@ -18,9 +18,17 @@ fi
 mkdir -p "${INSTALL_DIR}" "${PLIST_DIR}" "${LOG_DIR}"
 
 echo "[1/4] Building gemini-gravity..."
-(cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/gemini-gravity)
-chmod 755 "${BIN_PATH}"
-xattr -cr "${BIN_PATH}" 2>/dev/null || true
+TMP_BIN="${BIN_PATH}.tmp.$$"
+(cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${TMP_BIN}" ./cmd/gemini-gravity)
+chmod 755 "${TMP_BIN}"
+xattr -cr "${TMP_BIN}" 2>/dev/null || true
+SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}' || true)"
+if [[ -n "${SIGN_ID}" ]]; then
+  codesign -s "${SIGN_ID}" -f -i "com.gemini-gravity.daemon" "${TMP_BIN}" 2>/dev/null || codesign -s - -f -i "com.gemini-gravity.daemon" "${TMP_BIN}"
+else
+  codesign -s - -f -i "com.gemini-gravity.daemon" "${TMP_BIN}" 2>/dev/null || true
+fi
+mv -f "${TMP_BIN}" "${BIN_PATH}"
 ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
 
 echo "[2/4] Installing macOS launchd host-bridge agent..."

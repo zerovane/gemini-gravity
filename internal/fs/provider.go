@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/events"
 	"gemini-gravity/internal/policy"
 	"gemini-gravity/internal/protocol"
@@ -135,7 +136,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "writer_patch",
-			Description: "Safely create a file or patch an existing file by exact search/replace with file_hash verification, atomic write, and automatic snapshot for instant rollback.",
+			Description: "Safely create a file or patch an existing file by exact search/replace (single block or multi-hunk edits_json) with file_hash verification, atomic write, and automatic snapshot for instant rollback.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
@@ -143,12 +144,13 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 				"properties": map[string]any{
 					"path":        map[string]any{"type": "string", "description": "Target file path"},
 					"file_hash":   map[string]any{"type": "string", "description": "12-char file_hash from fs_read (required when editing existing file)"},
-					"old_text":    map[string]any{"type": "string", "description": "Exact text block to replace (omit when create=true)"},
+					"old_text":    map[string]any{"type": "string", "description": "Exact text block to replace (omit when create=true or using edits_json)"},
 					"new_text":    map[string]any{"type": "string", "description": "Replacement text (or full file content when create=true)"},
+					"edits_json":  map[string]any{"type": "string", "description": "Optional JSON array of [{\"old_text\":\"...\",\"new_text\":\"...\",\"replace_all\":false}] for atomic multi-hunk edits"},
 					"create":      map[string]any{"type": "boolean", "description": "Set true to create a new file"},
 					"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences of old_text instead of requiring unique match"},
 				},
-				"required": []string{"path", "new_text"},
+				"required": []string{"path"},
 			},
 		},
 		{
@@ -458,20 +460,36 @@ func (p *Provider) handleGitDiff(ctx context.Context, args map[string]any) (*pro
 	return protocol.TextResult(sb.String(), map[string]any{"path": resolved, "staged": staged}), nil
 }
 
+type patchEdit struct {
+	OldText    string `json:"old_text"`
+	NewText    string `json:"new_text"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
 func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error) {
 	rawPath := strArg(args, "path")
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
-	newText, ok := args["new_text"].(string)
-	if !ok {
-		return protocol.ErrorResult("new_text is required"), nil
-	}
 	createMode := boolArg(args, "create", false)
 	replaceAll := boolArg(args, "replace_all", false)
 	expectedHash := strArg(args, "file_hash")
 	oldText := strArg(args, "old_text")
+	newText, hasNewText := args["new_text"].(string)
+	editsJSON := strings.TrimSpace(strArg(args, "edits_json"))
+
+	var edits []patchEdit
+	if editsJSON != "" {
+		if err := json.Unmarshal([]byte(editsJSON), &edits); err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("invalid edits_json: %v", err)), nil
+		}
+		if len(edits) == 0 {
+			return protocol.ErrorResult("edits_json must contain at least one edit"), nil
+		}
+	} else if !hasNewText {
+		return protocol.ErrorResult("new_text (or edits_json) is required"), nil
+	}
 
 	mu := p.lockForFile(resolved)
 	mu.Lock()
@@ -488,6 +506,9 @@ func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error
 		if existed {
 			return protocol.ErrorResult(fmt.Sprintf("file already exists: %s (omit create=true and pass file_hash + old_text to patch)", resolved)), nil
 		}
+		if !hasNewText {
+			return protocol.ErrorResult("new_text is required when create=true"), nil
+		}
 		if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
 			return protocol.ErrorResult(fmt.Sprintf("mkdir failed: %v", err)), nil
 		}
@@ -503,21 +524,37 @@ func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error
 		if expectedHash != actualHash {
 			return protocol.ErrorResult(fmt.Sprintf("file_hash mismatch: expected %s, actual %s — re-read file with fs_read first", expectedHash, actualHash)), nil
 		}
-		if oldText == "" {
-			return protocol.ErrorResult("old_text is required when create=false"), nil
+		if len(edits) == 0 {
+			if oldText == "" {
+				return protocol.ErrorResult("old_text is required when create=false"), nil
+			}
+			edits = []patchEdit{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
 		}
 		content := string(oldBytes)
-		count := strings.Count(content, oldText)
-		if count == 0 {
-			return protocol.ErrorResult("old_text not found in file"), nil
+		for idx, ed := range edits {
+			if ed.OldText == "" {
+				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text cannot be empty", idx)), nil
+			}
+			count := strings.Count(content, ed.OldText)
+			if count == 0 {
+				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text not found in file", idx)), nil
+			}
+			if count > 1 && !ed.ReplaceAll {
+				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text matched %d times; include more surrounding context or set replace_all=true", idx, count)), nil
+			}
+			if ed.ReplaceAll {
+				content = strings.ReplaceAll(content, ed.OldText, ed.NewText)
+			} else {
+				content = strings.Replace(content, ed.OldText, ed.NewText, 1)
+			}
 		}
-		if count > 1 && !replaceAll {
-			return protocol.ErrorResult(fmt.Sprintf("old_text matched %d times; include more surrounding context or set replace_all=true", count)), nil
-		}
-		if replaceAll {
-			updated = strings.ReplaceAll(content, oldText, newText)
-		} else {
-			updated = strings.Replace(content, oldText, newText, 1)
+		updated = content
+	}
+
+	perm := os.FileMode(0o644)
+	if existed {
+		if fi, statErr := os.Stat(resolved); statErr == nil {
+			perm = fi.Mode().Perm()
 		}
 	}
 
@@ -526,7 +563,7 @@ func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error
 		return protocol.ErrorResult(fmt.Sprintf("snapshot failed: %v", err)), nil
 	}
 
-	if err := atomicWriteFile(resolved, []byte(updated), 0o644); err != nil {
+	if err := atomicWriteFile(resolved, []byte(updated), perm); err != nil {
 		return protocol.ErrorResult(fmt.Sprintf("atomic write failed: %v", err)), nil
 	}
 	p.invalidateTreeCache()
@@ -589,7 +626,11 @@ func (p *Provider) handleRevert(args map[string]any) (*protocol.ToolResult, erro
 	if err != nil {
 		return protocol.ErrorResult(fmt.Sprintf("snapshot payload missing: %v", err)), nil
 	}
-	if err := atomicWriteFile(resolved, origData, 0o644); err != nil {
+	perm := os.FileMode(0o644)
+	if fi, statErr := os.Stat(resolved); statErr == nil {
+		perm = fi.Mode().Perm()
+	}
+	if err := atomicWriteFile(resolved, origData, perm); err != nil {
 		return protocol.ErrorResult(fmt.Sprintf("restore failed: %v", err)), nil
 	}
 	p.invalidateTreeCache()
@@ -756,13 +797,8 @@ func buildSimpleDiff(path, oldText, newText string) string {
 }
 
 func findRipgrep() string {
-	for _, candidate := range []string{"/opt/homebrew/bin/rg", "/usr/local/bin/rg"} {
-		if _, err := os.Stat(candidate); err == nil {
-			return candidate
-		}
-	}
-	if p, err := exec.LookPath("rg"); err == nil {
-		return p
+	if resolved, _, err := config.ResolveExecutable("rg", nil); err == nil {
+		return resolved
 	}
 	return ""
 }

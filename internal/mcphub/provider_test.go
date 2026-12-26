@@ -2,10 +2,13 @@ package mcphub
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/policy"
@@ -78,3 +81,80 @@ func TestHandleListSkipsRemoteHTTPServer(t *testing.T) {
 		t.Fatalf("expected remote-http skip notice, got: %s", res.Content[0].Text)
 	}
 }
+
+func TestCompactListQueryAndAutoReload(t *testing.T) {
+	tmp := t.TempDir()
+	mcpFile := filepath.Join(tmp, "mcp.json")
+	cacheFile := filepath.Join(tmp, "cache.json")
+
+	initialCfg := config.MCPConfig{
+		MCPServers: map[string]config.MCPServerConfig{
+			"big-srv": {Command: "echo"},
+		},
+	}
+	b, _ := json.Marshal(initialCfg)
+	if err := os.WriteFile(mcpFile, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := make([]DownstreamTool, 50)
+	for i := 0; i < 50; i++ {
+		tools[i] = DownstreamTool{
+			Name:        fmt.Sprintf("tool_%02d", i),
+			Description: fmt.Sprintf("Description for tool_%02d", i),
+		}
+	}
+	tools[42].Description = "Capture fullpage browser screenshot"
+	cb, _ := json.Marshal(map[string][]DownstreamTool{"big-srv": tools})
+	if err := os.WriteFile(cacheFile, cb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	guard := policy.NewGuard(config.DefaultConfig(), "")
+	prov := NewProvider(guard, &initialCfg, cacheFile)
+	prov.SetConfigFile(mcpFile)
+	defer prov.ShutdownAll()
+
+	// 1. >40 tools defaults to compact overview
+	res, err := prov.Call(context.Background(), "hub_list", map[string]any{})
+	if err != nil || res.IsError {
+		t.Fatalf("hub_list failed: %v %+v", err, res)
+	}
+	if !strings.Contains(res.Content[0].Text, "(+45 more)") {
+		t.Fatalf("expected compact overview summary, got:\n%s", res.Content[0].Text)
+	}
+
+	// 2. query search finds tool_42 directly with full description
+	qRes, err := prov.Call(context.Background(), "hub_list", map[string]any{"query": "screenshot"})
+	if err != nil || qRes.IsError {
+		t.Fatalf("hub_list query failed: %v %+v", err, qRes)
+	}
+	if !strings.Contains(qRes.Content[0].Text, "big-srv.tool_42") || strings.Contains(qRes.Content[0].Text, "tool_01") {
+		t.Fatalf("expected filtered query result for tool_42, got:\n%s", qRes.Content[0].Text)
+	}
+
+	// 3. Modifying mcp.json on disk auto-reloads new servers on next Call
+	updatedCfg := config.MCPConfig{
+		MCPServers: map[string]config.MCPServerConfig{
+			"big-srv": {Command: "echo"},
+			"new-http": {
+				URL: "https://example.com/mcp",
+			},
+		},
+	}
+	ub, _ := json.Marshal(updatedCfg)
+	if err := os.WriteFile(mcpFile, ub, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(mcpFile, future, future)
+
+	rRes, err := prov.Call(context.Background(), "hub_list", map[string]any{})
+	if err != nil || rRes.IsError {
+		t.Fatalf("auto-reload hub_list failed: %v %+v", err, rRes)
+	}
+	if !strings.Contains(rRes.Content[0].Text, "new-http [remote-http]") {
+		t.Fatalf("expected auto-reloaded server new-http in output, got:\n%s", rRes.Content[0].Text)
+	}
+}
+

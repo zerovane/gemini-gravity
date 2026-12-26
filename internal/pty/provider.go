@@ -8,11 +8,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/events"
 	"gemini-gravity/internal/policy"
 	"gemini-gravity/internal/protocol"
@@ -90,6 +92,7 @@ type Session struct {
 	mu       sync.RWMutex
 	running  bool
 	exitCode int
+	exitedAt time.Time
 	doneCh   chan struct{}
 }
 
@@ -102,15 +105,19 @@ type Provider struct {
 	mu       sync.RWMutex
 	sessions map[string]*Session
 	seq      int64
+	stopCh   chan struct{}
 }
 
 func NewProvider(guard *policy.Guard, logsDir string, bus *events.Bus) *Provider {
-	return &Provider{
+	p := &Provider{
 		guard:    guard,
 		logsDir:  logsDir,
 		bus:      bus,
 		sessions: make(map[string]*Session),
+		stopCh:   make(chan struct{}),
 	}
+	go p.reapLoop()
+	return p
 }
 
 func (p *Provider) Name() string { return "pty" }
@@ -193,6 +200,11 @@ func (p *Provider) ActiveSessionCount() int {
 }
 
 func (p *Provider) ShutdownAll() {
+	select {
+	case <-p.stopCh:
+	default:
+		close(p.stopCh)
+	}
 	p.mu.RLock()
 	sessions := make([]*Session, 0, len(p.sessions))
 	for _, s := range p.sessions {
@@ -202,6 +214,60 @@ func (p *Provider) ShutdownAll() {
 	for _, s := range sessions {
 		stopSession(s)
 	}
+}
+
+func (p *Provider) reapLoop() {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.stopCh:
+			return
+		case <-ticker.C:
+			p.PruneExitedSessions(30*time.Minute, 32)
+		}
+	}
+}
+
+// PruneExitedSessions evicts exited PTY sessions older than maxAge or beyond maxExited count
+// so long-running launchd daemons never accumulate stale 2MB RingBuffers in memory.
+func (p *Provider) PruneExitedSessions(maxAge time.Duration, maxExited int) int {
+	now := time.Now().UTC()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	type exitedItem struct {
+		id       string
+		exitedAt time.Time
+	}
+	var exited []exitedItem
+	removed := 0
+	for id, s := range p.sessions {
+		s.mu.RLock()
+		running := s.running
+		exAt := s.exitedAt
+		s.mu.RUnlock()
+		if running {
+			continue
+		}
+		if maxAge >= 0 && !exAt.IsZero() && now.Sub(exAt) >= maxAge {
+			delete(p.sessions, id)
+			removed++
+			continue
+		}
+		exited = append(exited, exitedItem{id: id, exitedAt: exAt})
+	}
+	if maxExited > 0 && len(exited) > maxExited {
+		sort.Slice(exited, func(i, j int) bool {
+			return exited[i].exitedAt.Before(exited[j].exitedAt)
+		})
+		excess := len(exited) - maxExited
+		for i := 0; i < excess; i++ {
+			delete(p.sessions, exited[i].id)
+			removed++
+		}
+	}
+	return removed
 }
 
 func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
@@ -369,12 +435,19 @@ func (p *Provider) listSessionsResult() *protocol.ToolResult {
 	if len(p.sessions) == 0 {
 		return protocol.TextResult("No PTY sessions.", map[string]any{"count": 0})
 	}
-	var sb strings.Builder
+	list := make([]*Session, 0, len(p.sessions))
 	for _, s := range p.sessions {
+		list = append(list, s)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	var sb strings.Builder
+	for _, s := range list {
 		status, code := s.state()
 		sb.WriteString(fmt.Sprintf("- %s [%s, exit=%d] cwd=%s cmd=%q\n", s.ID, status, code, s.Cwd, s.Command))
 	}
-	return protocol.TextResult(sb.String(), map[string]any{"count": len(p.sessions)})
+	return protocol.TextResult(sb.String(), map[string]any{"count": len(list)})
 }
 
 func (p *Provider) startSession(command, cwd string) (*Session, error) {
@@ -392,10 +465,10 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
-	cmd.Env = append(os.Environ(),
-		"TERM=xterm-256color",
-		"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-	)
+	_, env := config.BuildAugmentedEnv(map[string]string{
+		"TERM": "xterm-256color",
+	})
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:  true,
 		Setctty: true,
@@ -470,6 +543,7 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 		sess.mu.Lock()
 		sess.running = false
 		sess.exitCode = code
+		sess.exitedAt = time.Now().UTC()
 		sess.mu.Unlock()
 		close(sess.doneCh)
 		_ = master.Close()
