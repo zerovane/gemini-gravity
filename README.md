@@ -45,7 +45,7 @@ flowchart TB
 ### Option B: Build from Source
 
 ```bash
-git clone https://github.com/<your-username>/gemini-gravity.git
+git clone https://github.com/zerovane/gemini-gravity.git
 cd gemini-gravity
 ./scripts/install.sh
 ```

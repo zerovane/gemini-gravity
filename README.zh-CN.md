@@ -38,7 +38,7 @@ flowchart TB
 ### 方式二：从源码编译安装
 
 ```bash
-git clone https://github.com/<your-username>/gemini-gravity.git
+git clone https://github.com/zerovane/gemini-gravity.git
 cd gemini-gravity
 ./scripts/install.sh
 ```
