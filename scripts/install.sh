@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALL_DIR="${HOME}/.local/bin"
+BIN_PATH="${INSTALL_DIR}/gemini-gravity"
+PLIST_DIR="${HOME}/Library/LaunchAgents"
+PLIST_PATH="${PLIST_DIR}/com.gemini-gravity.daemon.plist"
+LOG_DIR="${HOME}/.gemini-gravity/logs"
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
+
+if ! command -v go >/dev/null 2>&1; then
+  echo "Error: Go is required to build gemini-gravity (brew install go)." >&2
+  exit 1
+fi
+
+mkdir -p "${INSTALL_DIR}" "${PLIST_DIR}" "${LOG_DIR}"
+
+echo "[1/4] Building gemini-gravity..."
+(cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${BIN_PATH}" ./cmd/gemini-gravity)
+chmod 755 "${BIN_PATH}"
+xattr -cr "${BIN_PATH}" 2>/dev/null || true
+ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
+
+echo "[2/4] Installing macOS launchd host-bridge agent..."
+cat > "${PLIST_PATH}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.gemini-gravity.daemon</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${BIN_PATH}</string>
+    <string>daemon</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${LOG_DIR}/daemon.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>${LOG_DIR}/daemon.err.log</string>
+</dict>
+</plist>
+EOF
+
+echo "[3/4] Starting host-bridge daemon..."
+launchctl bootout "gui/$(id -u)/com.gemini-gravity.daemon" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}"
+sleep 1
+
+echo "[4/4] Running doctor check..."
+"${BIN_PATH}" doctor
+
+echo ""
+echo "Done! Next steps in Gemini for macOS:"
+echo "  1. Settings -> Connectors -> Custom Apps -> Local MCP"
+echo "     Name:    gemini-gravity"
+echo "     Command: ${BIN_PATH} --transport stdio"
+echo "  2. Settings -> Skills -> Import ${REPO_DIR}/skills/gemini-gravity/SKILL.md"

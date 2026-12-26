@@ -1,0 +1,181 @@
+package bridge
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gemini-gravity/internal/protocol"
+)
+
+// Client maintains a persistent multiplexed Unix Socket connection to host-bridge.
+type Client struct {
+	sockPath string
+
+	connMu  sync.Mutex
+	conn    net.Conn
+	writeMu sync.Mutex
+
+	pendMu  sync.Mutex
+	pending map[string]chan protocol.RPCResponse
+	seq     atomic.Int64
+}
+
+func NewClient(sockPath string) *Client {
+	return &Client{
+		sockPath: sockPath,
+		pending:  make(map[string]chan protocol.RPCResponse),
+	}
+}
+
+// NewClientWithConn attaches a Client directly to an existing net.Conn (used in tests or custom transports).
+func NewClientWithConn(conn net.Conn) *Client {
+	c := &Client{
+		conn:    conn,
+		pending: make(map[string]chan protocol.RPCResponse),
+	}
+	go c.readLoop(conn)
+	return c
+}
+
+func (c *Client) ensureConn() error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.conn != nil {
+		return nil
+	}
+	conn, err := net.DialTimeout("unix", c.sockPath, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("host_bridge_not_running (%s): %w", c.sockPath, err)
+	}
+	c.conn = conn
+	go c.readLoop(conn)
+	return nil
+}
+
+func (c *Client) readLoop(conn net.Conn) {
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var resp protocol.RPCResponse
+		if err := json.Unmarshal(scanner.Bytes(), &resp); err != nil {
+			continue
+		}
+		c.pendMu.Lock()
+		ch, ok := c.pending[resp.ID]
+		if ok {
+			delete(c.pending, resp.ID)
+		}
+		c.pendMu.Unlock()
+		if ok {
+			ch <- resp
+		}
+	}
+	c.connMu.Lock()
+	if c.conn == conn {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+	c.connMu.Unlock()
+
+	c.pendMu.Lock()
+	for id, ch := range c.pending {
+		close(ch)
+		delete(c.pending, id)
+	}
+	c.pendMu.Unlock()
+}
+
+func (c *Client) Call(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+	if err := c.ensureConn(); err != nil {
+		return nil, err
+	}
+	id := fmt.Sprintf("r_%d", c.seq.Add(1))
+	ch := make(chan protocol.RPCResponse, 1)
+	c.pendMu.Lock()
+	c.pending[id] = ch
+	c.pendMu.Unlock()
+
+	reqBytes, _ := json.Marshal(protocol.RPCRequest{
+		ID:     id,
+		Method: method,
+		Params: params,
+	})
+
+	c.writeMu.Lock()
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	var writeErr error
+	if conn == nil {
+		writeErr = fmt.Errorf("connection closed")
+	} else {
+		_, writeErr = conn.Write(append(reqBytes, '\n'))
+	}
+	c.writeMu.Unlock()
+
+	if writeErr != nil {
+		c.pendMu.Lock()
+		delete(c.pending, id)
+		c.pendMu.Unlock()
+		return nil, writeErr
+	}
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, fmt.Errorf("host-bridge disconnected")
+		}
+		if resp.Error != "" {
+			return nil, fmt.Errorf("%s", resp.Error)
+		}
+		raw, _ := json.Marshal(resp.Result)
+		return raw, nil
+	case <-ctx.Done():
+		c.pendMu.Lock()
+		delete(c.pending, id)
+		c.pendMu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) ListTools(ctx context.Context) ([]protocol.ToolSpec, error) {
+	raw, err := c.Call(ctx, "tools/list", nil)
+	if err != nil {
+		return nil, err
+	}
+	var specs []protocol.ToolSpec
+	if err := json.Unmarshal(raw, &specs); err != nil {
+		return nil, err
+	}
+	return specs, nil
+}
+
+func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (*protocol.ToolResult, error) {
+	raw, err := c.Call(ctx, "tools/call", map[string]any{
+		"name":      name,
+		"arguments": args,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var res protocol.ToolResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (c *Client) Close() {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+}

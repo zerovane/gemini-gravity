@@ -1,0 +1,256 @@
+package policy
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"gemini-gravity/internal/config"
+)
+
+var secretRedactors = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9\-._~+/]+=*`),
+	regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password|passwd|auth)\s*[:=]\s*["']?)([^\s"',;]+)`),
+	regexp.MustCompile(`\bsk-[A-Za-z0-9]{16,}\b`),
+	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}\b`),
+	regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{20,}\b`),
+}
+
+// Guard enforces workspace roots, sensitive path blocking, command denylist, and sanitized auditing.
+type Guard struct {
+	mu           sync.RWMutex
+	cfg          *config.Config
+	auditFile    string
+	denyCmdRegex []*regexp.Regexp
+	auditMu      sync.Mutex
+}
+
+func NewGuard(cfg *config.Config, auditFile string) *Guard {
+	g := &Guard{auditFile: auditFile}
+	g.UpdateConfig(cfg)
+	return g
+}
+
+func (g *Guard) UpdateConfig(cfg *config.Config) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cfg = cfg
+	g.denyCmdRegex = g.denyCmdRegex[:0]
+	for _, pat := range cfg.DenyCommandPatterns {
+		if re, err := regexp.Compile(pat); err == nil {
+			g.denyCmdRegex = append(g.denyCmdRegex, re)
+		}
+	}
+}
+
+func (g *Guard) Config() *config.Config {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.cfg
+}
+
+// ResolvePath resolves symlinks safely (including non-existent leaf files) and checks allowlist/denylist.
+func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
+	if strings.TrimSpace(rawPath) == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	expanded := config.ExpandHome(rawPath)
+	absPath, err := filepath.Abs(expanded)
+	if err != nil {
+		return "", fmt.Errorf("invalid path: %w", err)
+	}
+	resolved, err := resolveWithMissingTail(absPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve path: %w", err)
+	}
+
+	g.mu.RLock()
+	cfg := g.cfg
+	g.mu.RUnlock()
+
+	roots := cfg.AllowedRoots
+	if profile != "" && cfg.Profiles != nil {
+		if p, ok := cfg.Profiles[profile]; ok && len(p.AllowedRoots) > 0 {
+			roots = p.AllowedRoots
+		}
+	}
+
+	allowed := false
+	for _, r := range roots {
+		rAbs, err := filepath.Abs(config.ExpandHome(r))
+		if err != nil {
+			continue
+		}
+		rReal, err := resolveWithMissingTail(rAbs)
+		if err != nil {
+			rReal = rAbs
+		}
+		if isSubPath(resolved, rReal) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return "", fmt.Errorf("access denied: path %q is outside allowed_roots", rawPath)
+	}
+
+	if isDeniedPath(resolved, cfg.DenyPathPatterns) {
+		return "", fmt.Errorf("access denied: path %q matches sensitive deny_path_patterns", rawPath)
+	}
+
+	return resolved, nil
+}
+
+func (g *Guard) CheckCommand(cmd string) error {
+	g.mu.RLock()
+	regexes := g.denyCmdRegex
+	g.mu.RUnlock()
+	for _, re := range regexes {
+		if re.MatchString(cmd) {
+			return fmt.Errorf("command blocked by security policy (matches %q)", re.String())
+		}
+	}
+	return nil
+}
+
+// Audit writes a sanitized JSONL entry to the audit log.
+func (g *Guard) Audit(tool string, args map[string]any, status string, latencyMS int64, errMsg string) {
+	if g.auditFile == "" {
+		return
+	}
+	rawArgs, _ := json.Marshal(args)
+	entry := map[string]any{
+		"ts":         time.Now().UTC().Format(time.RFC3339Nano),
+		"tool":       tool,
+		"args":       SanitizeText(string(rawArgs)),
+		"status":     status,
+		"latency_ms": latencyMS,
+	}
+	if errMsg != "" {
+		entry["error"] = SanitizeText(errMsg)
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	g.auditMu.Lock()
+	defer g.auditMu.Unlock()
+	f, err := os.OpenFile(g.auditFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(line, '\n'))
+}
+
+// SanitizeText masks common secrets/tokens before logging.
+func SanitizeText(s string) string {
+	out := s
+	for i, re := range secretRedactors {
+		switch i {
+		case 0:
+			out = re.ReplaceAllString(out, "${1}[REDACTED]")
+		case 1:
+			out = re.ReplaceAllString(out, "${1}[REDACTED]")
+		default:
+			out = re.ReplaceAllString(out, "[REDACTED]")
+		}
+	}
+	return out
+}
+
+// TruncatePayload keeps head and tail within maxBytes while preserving valid UTF-8.
+func TruncatePayload(text string, maxBytes int) (string, bool) {
+	if maxBytes <= 0 || len(text) <= maxBytes {
+		return text, false
+	}
+	headBudget := (maxBytes * 65) / 100
+	tailBudget := maxBytes - headBudget - 128
+	if tailBudget < 256 {
+		tailBudget = 256
+		headBudget = maxBytes - tailBudget - 128
+	}
+	if headBudget < 256 {
+		return trimUTF8Right(text, maxBytes), true
+	}
+	head := trimUTF8Right(text, headBudget)
+	tail := trimUTF8Left(text, tailBudget)
+	omitted := len(text) - len(head) - len(tail)
+	notice := fmt.Sprintf("\n... [truncated %d bytes; total %d bytes — narrow range or use cursor] ...\n", omitted, len(text))
+	return head + notice + tail, true
+}
+
+func resolveWithMissingTail(absPath string) (string, error) {
+	clean := filepath.Clean(absPath)
+	var tail []string
+	cur := clean
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			realBase, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", err
+			}
+			for i := len(tail) - 1; i >= 0; i-- {
+				realBase = filepath.Join(realBase, tail[i])
+			}
+			return filepath.Clean(realBase), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func isSubPath(target, root string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+}
+
+func isDeniedPath(resolved string, patterns []string) bool {
+	parts := strings.Split(filepath.ToSlash(resolved), "/")
+	for _, pat := range patterns {
+		for _, part := range parts {
+			if part == "" {
+				continue
+			}
+			if matched, err := filepath.Match(pat, part); err == nil && matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func trimUTF8Right(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	b := s[:limit]
+	for len(b) > 0 && !utf8.ValidString(b) {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func trimUTF8Left(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	b := s[len(s)-limit:]
+	for len(b) > 0 && !utf8.ValidString(b) {
+		b = b[1:]
+	}
+	return b
+}
