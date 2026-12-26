@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -57,15 +58,98 @@ type jsonRPCResp struct {
 	} `json:"error,omitempty"`
 }
 
+func resolveCommandAndEnv(rawCmd string, extraEnv map[string]string) (string, []string, error) {
+	home, _ := os.UserHomeDir()
+	candidates := []string{}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, "go", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
+		)
+	}
+	candidates = append(candidates,
+		"/opt/homebrew/bin",
+		"/usr/local/bin",
+		"/usr/bin",
+		"/bin",
+		"/usr/sbin",
+		"/sbin",
+	)
+	if p, ok := extraEnv["PATH"]; ok && p != "" {
+		candidates = append(candidates, filepath.SplitList(p)...)
+	}
+	if p := os.Getenv("PATH"); p != "" {
+		candidates = append(candidates, filepath.SplitList(p)...)
+	}
+
+	seen := make(map[string]bool, len(candidates))
+	dedup := make([]string, 0, len(candidates))
+	for _, dir := range candidates {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		dedup = append(dedup, dir)
+	}
+	fullPath := strings.Join(dedup, string(os.PathListSeparator))
+
+	overrides := make(map[string]string, len(extraEnv)+1)
+	for k, v := range extraEnv {
+		if k != "PATH" {
+			overrides[k] = v
+		}
+	}
+	overrides["PATH"] = fullPath
+
+	baseEnv := os.Environ()
+	env := make([]string, 0, len(baseEnv)+len(overrides))
+	for _, kv := range baseEnv {
+		eq := strings.IndexByte(kv, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := kv[:eq]
+		if _, overridden := overrides[key]; overridden {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
+	}
+
+	cmdPath := config.ExpandHome(strings.TrimSpace(rawCmd))
+	if strings.Contains(cmdPath, "/") {
+		if info, err := os.Stat(cmdPath); err != nil || info.IsDir() {
+			return "", nil, fmt.Errorf("executable not found: %s", cmdPath)
+		}
+		return cmdPath, env, nil
+	}
+	for _, dir := range dedup {
+		full := filepath.Join(dir, cmdPath)
+		if info, err := os.Stat(full); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return full, env, nil
+		}
+	}
+	resolved, err := exec.LookPath(cmdPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("executable %q not found in PATH", cmdPath)
+	}
+	return resolved, env, nil
+}
+
 func startStdioClient(name string, cfg config.MCPServerConfig) (*stdioClient, error) {
 	if strings.TrimSpace(cfg.Command) == "" {
 		return nil, fmt.Errorf("server %q has empty command", name)
 	}
-	cmd := exec.Command(cfg.Command, cfg.Args...)
-	env := append(os.Environ(), "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
-	for k, v := range cfg.Env {
-		env = append(env, k+"="+v)
+	resolvedCmd, env, err := resolveCommandAndEnv(cfg.Command, cfg.Env)
+	if err != nil {
+		return nil, fmt.Errorf("server %q: %w", name, err)
 	}
+	cmd := exec.Command(resolvedCmd, cfg.Args...)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
@@ -388,6 +472,7 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 
 	p.mu.Lock()
 	names := make([]string, 0, len(p.configs))
+	cfgsSnap := make(map[string]config.MCPServerConfig, len(p.configs))
 	for name, cfg := range p.configs {
 		if cfg.Disabled {
 			continue
@@ -396,6 +481,7 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 			continue
 		}
 		names = append(names, name)
+		cfgsSnap[name] = cfg
 	}
 	sort.Strings(names)
 	p.mu.Unlock()
@@ -404,25 +490,49 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 		return protocol.TextResult("No downstream MCP servers configured in ~/.gemini-gravity/mcp.json.", map[string]any{"servers": 0}), nil
 	}
 
-	var sb strings.Builder
-	for _, name := range names {
-		tools, running, err := p.getTools(ctx, name, refresh)
-		state := "idle"
-		if running {
-			state = "running"
-		}
-		if err != nil {
-			sb.WriteString(fmt.Sprintf("- %s [%s] error: %v\n", name, state, err))
+	sections := make([]string, len(names))
+	var wg sync.WaitGroup
+	for idx, name := range names {
+		cfg := cfgsSnap[name]
+		if strings.TrimSpace(cfg.Command) == "" && strings.TrimSpace(cfg.URL) != "" {
+			sections[idx] = fmt.Sprintf("- %s [remote-http] (skipped: local stdio hub)\n", name)
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("- %s [%s] (%d tools):\n", name, state, len(tools)))
-		for _, t := range tools {
-			desc := t.Description
-			if len(desc) > 100 {
-				desc = desc[:100] + "..."
+		wg.Add(1)
+		go func(i int, srvName string) {
+			defer wg.Done()
+			srvCtx := ctx
+			var cancel context.CancelFunc
+			if refresh {
+				srvCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
 			}
-			sb.WriteString(fmt.Sprintf("  - %s.%s: %s\n", name, t.Name, desc))
-		}
+			tools, running, err := p.getTools(srvCtx, srvName, refresh)
+			state := "idle"
+			if running {
+				state = "running"
+			}
+			if err != nil {
+				sections[i] = fmt.Sprintf("- %s [%s] error: %v\n", srvName, state, err)
+				return
+			}
+			var b strings.Builder
+			b.WriteString(fmt.Sprintf("- %s [%s] (%d tools):\n", srvName, state, len(tools)))
+			for _, t := range tools {
+				desc := t.Description
+				if len(desc) > 100 {
+					desc = desc[:100] + "..."
+				}
+				b.WriteString(fmt.Sprintf("  - %s.%s: %s\n", srvName, t.Name, desc))
+			}
+			sections[i] = b.String()
+		}(idx, name)
+	}
+	wg.Wait()
+
+	var sb strings.Builder
+	for _, sec := range sections {
+		sb.WriteString(sec)
 	}
 	return protocol.TextResult(sb.String(), map[string]any{"servers": len(names)}), nil
 }

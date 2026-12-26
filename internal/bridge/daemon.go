@@ -99,6 +99,9 @@ func (r *Router) CallTool(parentCtx context.Context, name string, args map[strin
 	}
 
 	cfg := r.guard.Config()
+	if (name == "hub_list" && args["refresh"] == true) || name == "hub_schema" {
+		lane = protocol.LaneSlow
+	}
 	sem := r.slowSem
 	timeout := time.Duration(cfg.SlowTimeoutMS) * time.Millisecond
 	if lane == protocol.LaneFast {
