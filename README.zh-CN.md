@@ -1,43 +1,16 @@
 # gemini-gravity
 
-[English](./README.md) | 简体中文
+[English](./README.md) · **简体中文** · [下载最新版 Release](../../releases/latest) · [CI 状态](../../actions) · [MIT License](./LICENSE)
 
-> **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集原子级代码补丁写入、持久化 PTY 终端池与本地 `stdio` MCP 聚合总机于一体的零依赖 Go 单文件引擎。
+> **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集哈希校验原子补丁、突破 25 秒超时的持久化 PTY 终端池、`<1ms` 本地 MCP 聚合总机与长对话防掉线双通道于一体的 **~3.8 MB 零依赖 Go 单文件引擎**。
 
-**gemini-gravity** 专为 **Gemini for macOS 的本地 MCP（`stdio`）** 扩展通道设计。无需公网隧道，只需挂载一个 ~3.8MB 的原生二进制并配合 `launchd` 宿主守护进程，就能把 Gemini Mac 客户端升级为有状态、可回滚、跨压缩不断连的本地工程控制台。
+**Gemini for macOS** 原生开放了本地 `stdio` MCP 通道，但真正拿它写代码、跑构建、调本地工具链时，很快就会撞上五堵墙：**App 沙盒权限报错（`Operation not permitted` / `status 126`）**、**约 25 秒单次调用硬超时掐断编译测试**、**超长对话触发上下文压缩后自定义 MCP 直接掉线**、**挂载多个 Node/Python MCP 冷启动慢且常驻吃内存**，以及**整文件盲写容易改坏代码**。
 
-## 核心解决的痛点
+**`gemini-gravity`** 用一个无需任何运行时依赖的原生 Go 二进制 + `launchd` 用户态宿主守护进程一次性打通全部痛点 —— 无需公网隧道、无需 Docker、无需折腾权限弹窗。
 
-| Gemini for macOS 本地使用痛点 | `gemini-gravity` 的架构解法 |
-| :--- | :--- |
-| **macOS 沙盒权限受限（`status 126`）** | 拆分为沙盒内极薄 `stdio` 转发器（`~/.local/bin/gemini-gravity`）+ 沙盒外 `launchd` 宿主桥接守护进程，通过 `0600` Unix Socket 多路复用通信。 |
-| **超长对话压缩后自定义 MCP 掉线** | 守护进程同步维护 `0700` 命名管道降级副通道（`/tmp/gemini-gravity-<uid>/ggrav call ...`），即使触发上下文压缩丢掉 MCP 声明，Skill 也能零弹窗原地续接同一套 PTY 与 MCP Hub。 |
-| **单次调用约 25 秒硬超时断连** | 快慢车道隔离调度；超过 10 秒的长命令自动转后台持久 PTY 会话，通过 `term_wait`（上限 18 秒）增量拉取，静默超时自动附带活跃子进程诊断快照。 |
-| **整文件盲写易覆盖或改坏代码** | `fs_read` 返回 12 位 `file_hash`；`writer_patch` 强制校验哈希并采用原子写（`fsync` + `rename`），自动留单文件快照，支持 `writer_revert` 秒级无损回滚。 |
-| **多个本地 `stdio` MCP 繁琐且难排错** | 统一读取 `~/.gemini-gravity/mcp.json`，`<1ms` 缓存发现、懒启动、崩溃自动重拉起、4KB 脱敏 `stderr` 错误尾部捕获，空闲超时按 `-PGID` 整组回收。 |
+## 30 秒快速上手
 
-## 架构概览
-
-```mermaid
-flowchart TB
-    G["Gemini for macOS (Local MCP + Custom Skill)"] -->|"主通道：并发 stdio JSON-RPC"| S["gemini-gravity --transport stdio"]
-    G -.->|"压缩降级副通道：client:run_command"| F["/tmp/gemini-gravity-UID/ggrav call (0700 命名管道)"]
-    S -->|"单长连接多路复用 Unix Socket (0600)"| D["gemini-gravity daemon (launchd 宿主守护进程)"]
-    F -.->|"内核 FIFO 事件唤醒 (~1-2ms)"| D
-    D --> P["安全策略与审计层 (白名单根目录 / 高危命令拦截 / 10MB 轮转脱敏 audit.jsonl)"]
-    P --> FS["代码探索与原子写入引擎 (tree / rg / read / Hash 校验补丁 / 快照回滚)"]
-    P --> PTY["持久化 PTY 终端池 (2MB 环形缓冲 / PYTHONUNBUFFERED=1 / 静默子进程快照)"]
-    P --> HUB["下游本地 MCP 聚合中心 (mcp.json / Schema 缓存 / 脱敏 stderr 捕获 / 空闲 TTL)"]
-```
-
-## 快速上手
-
-### 方式一：下载预编译 Release 发行包（无需安装 Go）
-
-1. 在 GitHub **Releases** 下载 `gemini-gravity-v0.1.1-darwin-arm64.tar.gz`（Apple Silicon）或 `amd64` 版本并解压。
-2. 双击运行 **`Install-Gemini-Gravity.command`**（或在终端执行）。脚本会自动安装 `~/.local/bin/gemini-gravity`（及短命令 `ggrav`）、完成代码签名、`launchctl kickstart -k` 防自杀热启动后台桥接服务并执行 `doctor` 自检。
-
-### 方式二：从源码编译安装
+### 方式一：源码一键编译安装（需 Go 1.23+）
 
 ```bash
 git clone https://github.com/zerovane/gemini-gravity.git
@@ -45,36 +18,110 @@ cd gemini-gravity
 ./scripts/install.sh
 ```
 
-### 接入 Gemini for macOS
+### 方式二：下载免依赖预编译包（无需安装 Go）
 
-1. 打开 **Gemini 设置 → 连接器 → 自定义关联应用 → 本地 MCP**：
+1. 前往 **[Releases](../../releases/latest)** 下载 `gemini-gravity-<版本>-darwin-arm64.tar.gz`（Apple Silicon）或 `amd64`（Intel）并解压。
+2. 双击运行 **`Install-Gemini-Gravity.command`**（或在终端执行）。脚本会自动安装 `~/.local/bin/gemini-gravity`（及短命令 `ggrav`）、完成 TCC 稳定签名、拉起 `launchd` 后台守护进程并输出 `doctor` 自检报告。
+
+### 接入 Gemini for macOS（只需两步）
+
+1. **Gemini 设置 → 连接器 → 自定义关联应用 → 本地 MCP**
    - **Name**：`gemini-gravity`
    - **Command**：`~/.local/bin/gemini-gravity --transport stdio`
-2. 打开 **Gemini 设置 → Skills**，导入项目中的 `skills/gemini-gravity/SKILL.md`，启用 **探索 → 方案确认 → 精确补丁 → 终端/MCP 验证（含压缩后 FIFO 自动降级）** 工作流。
+2. **Gemini 设置 → Skills** → 导入仓库内的 `skills/gemini-gravity/SKILL.md`，启用 **代码探索 → 方案确认 → 原子补丁 → 终端验证（含长对话压缩自动降级）** 工作流。
 
-## 12 个扁平化内置 MCP 工具
+## 接入前后对比
+
+| Gemini for macOS 真实痛点 | 直接挂载普通 MCP / 关联文件夹 | 接入 `gemini-gravity` 后 |
+| :--- | :--- | :--- |
+| **macOS 沙盒受限（`status 126`）** | 子进程继承客户端沙盒限制，读写项目或调本地 CLI 频繁报权限错误 | 沙盒内极薄 `stdio` 转发器桥接沙盒外 `launchd` 守护进程；自动使用本机开发证书签名固定标识符，目录授权一次后升级重编译不再反复弹窗 |
+| **~25 秒硬超时断连** | `go test`、前端打包或大仓库 `git` 超过 25 秒直接报错中断 | 快慢车道隔离调度；超过 10 秒自动转后台常驻 PTY，`term_wait` 分段拉取（18s 上限），静默卡住时自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
+| **长对话压缩后 MCP 掉线** | 会话变长触发自动压缩后，自定义 MCP 工具消失，只能被迫重开窗口 | 守护进程同步维护 `/tmp/gemini-gravity-<uid>`（`0700`）内核命名管道副通道，Skill 零弹窗自动接管，原地续接跑了一半的终端会话与 MCP Hub |
+| **多本地 MCP 臃肿且难排错** | 挂 7–8 个 Node/Python MCP 冷启动慢、Schema 撑爆上下文，崩了只报 `EOF` | 直接软链复用你现有的 `~/.claude.json`：200+ 工具磁盘缓存 `<1ms` 检索、首次调用懒启动、空闲按 `-PGID` 整组回收，失败自动附带脱敏 4KB `stderr` 报错 |
+| **改代码安全与回滚** | 整文件盲写易丢代码；挂载「关联文件夹」每轮底部都会弹 24 小时备份灰条 | 无需挂载关联文件夹：`fs_read` 返回 12 位 `file_hash`，`writer_patch` 支持单块/多块（`edits_json`）原子写入并生成快照，`writer_revert` 一键无损回滚 |
+| **终端刷屏撑爆 Token** | ANSI 颜色码、`\r` 进度条与 Python 输出缓冲导致日志乱码或迟迟不吐字 | 2 MB 环形缓冲自动清洗控制码与进度条，默认注入 `PYTHONUNBUFFERED=1` 实时流式输出，全工具强制 16 KB 回包预算封顶 |
+
+## 三个立竿见影的高频场景
+
+### 1. 5 秒零成本复用 Claude Code / Cursor 现有全部本地 MCP
+
+如果你本机已经配好了 `~/.claude.json`（或其他兼容 `mcpServers` 的配置文件），一行软链即可全部接管：
+
+```bash
+ln -sf ~/.claude.json ~/.gemini-gravity/mcp.json
+ggrav call hub_list '{"refresh":true}'
+```
+
+- **`<1ms` 零冷启动检索**：工具清单缓存于本地磁盘，即便聚合了 **8 个服务、270+ 个工具**，`hub_list` 也会自动折叠为紧凑摘要并支持 `query` 关键词秒搜，不消耗成千上万的 Schema Token。
+- **全自动进程生命周期**：用到哪个服务才懒启动哪个；下游进程意外退出下次调用自动重拉起；空闲超时（默认 10 分钟）按 `-PGID` 整组清理，绝不留僵尸进程。
+
+### 2. 长编译、常驻开发服与网络卡死一眼看穿
+
+10 秒内结束的短命令单轮直接返回；长任务自动升级为后台持久 PTY 会话：
+
+```text
+session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
+(promoted to async background PTY — call term_wait with session_id and cursor to continue)
+```
+
+遇到长时间无输出（例如走代理传大包卡死或重型编译），`term_wait` 超时会自动附上当前会话进程树的叶子子进程快照，1 轮就能分清是在密集计算还是网络挂起：
+
+```text
+session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
+(no new output after 15s — active: pid=48210 cpu=0.2% mem=18.0MB elapsed=01:42 cmd="git-remote-https origin ...")
+```
+
+### 3. Hash 强校验多块原子补丁 + 秒级快照回滚
+
+彻底告别「改一处坏三处」：每次修改强制核对 `fs_read` 返回的 12 位 `file_hash`，通过 `临时文件 -> fsync -> 保留原权限 -> 原子 rename` 落盘，支持 `edits_json` 单次修改同一文件多处不相邻代码，并随时用 `snapshot_id` 一键回滚。
+
+## 架构概览
+
+```mermaid
+flowchart TB
+    G["Gemini for macOS (Local MCP + Custom Skill)"] -->|"主通道：并发 stdio JSON-RPC (零队头阻塞)"| S["gemini-gravity --transport stdio"]
+    G -.->|"压缩降级副通道：沙盒 client:run_command"| F["/tmp/gemini-gravity-UID/ggrav call (0700 命名管道)"]
+    S -->|"单长连接多路复用 Unix Socket (0600)"| D["gemini-gravity daemon (launchd 宿主守护进程)"]
+    F -.->|"内核 FIFO 事件唤醒 (~1-2ms)"| D
+    D --> P["安全策略与审计层 (软链解析白名单 / 高危命令拦截 / 10 MiB 自动轮转脱敏 audit.jsonl)"]
+    P --> FS["代码探索与原子写入引擎 (tree / rg / read / Hash 校验补丁 / 快照回滚)"]
+    P --> PTY["持久化 PTY 终端池 (2MB 环形缓冲 / PYTHONUNBUFFERED=1 / 静默子进程快照)"]
+    P --> HUB["下游本地 MCP 聚合中心 (mcp.json / <1ms 缓存 / 脱敏 stderr 诊断 / 空闲 -PGID 回收)"]
+```
+
+### Apple Silicon 实测资源开销
+
+- **编译体积**：`~3.8 MB` 纯静态 Go 二进制（`CGO_ENABLED=0`，零外部依赖）
+- **`stdio` 转发器冷启动**：`< 10 ms`
+- **快车道工具（`fs_tree` / `fs_read` / `hub_list`）**：`P99 < 20 ms`
+- **原子补丁 + 快照（`writer_patch`）**：`P99 < 30 ms`
+- **守护进程空闲占用**：`< 25 MB` 内存，`0%` CPU（纯内核 Socket / FIFO 事件阻塞唤醒）
+
+## 为什么坚持只暴露 12 个扁平工具？
+
+一次性把上百个嵌套 JSON Schema 塞给模型，既拖慢首字延迟、降低选工具准确率，又会成倍加速触发长对话压缩。`gemini-gravity` 将顶层工具严格收敛在 **12 个正交的扁平工具**，把无限扩展的下游生态统一收口在 `hub_*` 三件套之后：
 
 | 工具名 | 车道 | 权限提示 | 功能说明 |
 | :--- | :--- | :--- | :--- |
 | `fs_tree` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（含 5 秒缓存） |
-| `fs_search` | Slow | 只读 | 基于 `ripgrep`（无 `rg` 时自动降级原生搜索）的代码检索 |
+| `fs_search` | Slow | 只读 | 基于 `ripgrep`（无 `rg` 时自动降级纯 Go 原生搜索）的高速代码检索 |
 | `fs_read` | Fast | 只读 | 按行号范围分页读取文件，返回带行号文本与 12 位 `file_hash` |
-| `git_status_diff` | Fast | 只读 | 查看工作区 `git status --short` 与精简 Diff |
-| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块（`edits_json`）原子补丁，自动生成回滚快照 `snapshot_id` |
-| `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损恢复文件 |
-| `term_run` | Slow | 执行 | 在 macOS PTY 中执行命令（默认注入 `PYTHONUNBUFFERED=1`）；10 秒内结束直接返回，超时或 `background=true` 自动转常驻后台会话 |
-| `term_wait` | Slow | 只读 | 按 `cursor` 增量拉取终端输出或等待退出（上限 18 秒；静默超时自动附带活跃子进程 PID/CPU/内存/命令快照） |
-| `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（整组 `-PGID` 清理不留僵尸进程） |
-| `hub_list` | Fast | 只读 | 毫秒级列出或按 `query` 搜索 `mcp.json` 中缓存的下游 MCP 工具（大规模工具集自动紧凑概览防截断） |
+| `git_status_diff` | Fast | 只读 | 查看工作区 `git status --short` 及未暂存 / `--cached` 精简 Diff |
+| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块（`edits_json`）原子补丁并生成快照 |
+| `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损恢复文件内容或撤回新建文件 |
+| `term_run` | Slow | 执行 | 在 macOS PTY 中执行命令（默认 `PYTHONUNBUFFERED=1`）；超 10 秒自动转常驻后台会话 |
+| `term_wait` | Slow | 只读 | 按 `cursor` 增量拉取终端输出（上限 18 秒；静默超时自动附带活跃子进程诊断快照） |
+| `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（按 `-PGID` 整组清理不留孤儿进程） |
+| `hub_list` | Fast | 只读 | `<1ms` 列出或按 `query` 搜索 `mcp.json` 中缓存的下游本地 MCP 工具 |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
-| `hub_call` | Slow | 执行 | 路由调用下游本地 `stdio` MCP 工具（懒启动、退出自动重拉起、4KB 脱敏 `stderr` 诊断、空闲自动回收） |
+| `hub_call` | Slow | 执行 | 调用下游本地 `stdio` MCP 工具（懒启动、崩溃自愈、脱敏 `stderr` 诊断、空闲回收） |
 
-## 配置、自动热重载与 CLI
+## 免重启热加载配置与 CLI
 
-运行期数据位于 `~/.gemini-gravity/`（权限 `0700`）。`config.json` 与 `mcp.json`（含软连接目标文件）在磁盘修改后均会按 `mtime` **自动热重载**，无需重启守护进程：
+运行期数据位于 `~/.gemini-gravity/`（权限 `0700`）。**`config.json` 与 `mcp.json`（含软链目标）均支持保存即自动热重载**，无需手动重启服务：
 
-- `~/.gemini-gravity/config.json`：管理 `allowed_roots`（默认放行 `~/Documents` 与 `~/Projects`）、敏感路径黑名单 `deny_path_patterns`、高危命令拦截正则及回包预算。
-- `~/.gemini-gravity/mcp.json`：兼容主流 `mcpServers` 格式挂载其他本地 `stdio` MCP 服务：
+- **`~/.gemini-gravity/config.json`**：配置 `allowed_roots`（默认放行 `~/Documents` 与 `~/Projects`）、敏感路径黑名单、高危命令拦截正则及超时预算。
+- **`~/.gemini-gravity/mcp.json`**：兼容标准 `mcpServers` 格式挂载任意本地 `stdio` MCP：
 
 ```json
 {
@@ -91,24 +138,24 @@ cd gemini-gravity
 常用 CLI 子命令（`~/.local/bin/ggrav` 或沙盒降级入口 `/tmp/gemini-gravity-$(id -u)/ggrav`）：
 
 ```bash
-ggrav status
-ggrav doctor
-ggrav tools
-ggrav call fs_tree '{"path":"~/Documents"}'
-ggrav reload
-ggrav uninstall          # 默认保留 ~/.gemini-gravity 配置与快照（加 --purge 彻底清空）
+ggrav doctor                                   # 一键自检 Socket、FIFO 副通道、白名单目录与下游 MCP 状态
+ggrav status                                   # 查看守护进程版本、运行时长、活跃 PTY 与运行中 MCP 数
+ggrav tools                                    # 列出全部 12 个内置工具说明
+ggrav call fs_tree '{"path":"~/Documents"}'    # 命令行直调或沙盒压缩降级调用任意工具
+ggrav reload                                   # 强制立即重载配置并刷新 MCP 缓存
+ggrav uninstall                                # 卸载守护进程与二进制（加 --purge 一并清空 ~/.gemini-gravity）
 ```
 
-## 打包与发布
+## 默认纵深安全模型
 
-```bash
-./scripts/package.sh v0.1.1
-```
-
-脚本会在 `dist/` 下生成双架构（`darwin-arm64` / `darwin-amd64`）免依赖压缩包与 `checksums.txt`（开启 `-trimpath` 自动剔除编译机本地路径）。推送 `v*` 标签到 GitHub 时，GitHub Actions 会自动跑完测试并创建 GitHub Release。
+- **软链穿透白名单校验**：所有路径先经 `EvalSymlinks` 解析真实物理路径再核对 `allowed_roots`，主通道与 FIFO 副通道执行完全一致的策略。
+- **敏感凭证默认屏蔽**：默认拒绝读写 `.env*`、`.ssh`、`.aws`、`.gnupg`、`*.pem`、`*.key`、`id_rsa`、`id_ed25519`。
+- **高危命令硬拦截**：策略层直接拦截 `sudo`、`rm -rf /`、`git push --force`、`curl | sh`、`mkfs` 等破坏性指令。
+- **`/tmp` 副通道防劫持加固**：`/tmp/gemini-gravity-<uid>` 强制执行 `Lstat` 非软链校验、当前 `UID` 归属核验与 `0700` 权限锁死（对齐 `tmux` 安全模型），每 30 秒自动巡检自愈。
+- **自动轮转脱敏审计**：所有调用记录至 `~/.gemini-gravity/logs/audit.jsonl`（满 `10 MiB` 自动单备份轮转），自动掩码 Bearer Token、API Key、GitHub PAT（`ghp_*` / `github_pat_*`）及 URL Basic Auth 密码。
 
 ## 开源协议与免责声明
 
 本项目基于 [MIT License](./LICENSE) 开源。
 
-本项目为独立的非官方社区开源项目，与 Google LLC 不存在隶属、赞助或官方背书关系。Gemini 是 Google LLC 的商标。
+`gemini-gravity` 为独立的社区开源项目，与 Google LLC 不存在隶属、赞助或官方背书关系。Gemini 与 macOS 均为各自权利人的商标。

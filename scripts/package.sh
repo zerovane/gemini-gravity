@@ -107,5 +107,9 @@ EOF
 build_archive "arm64"
 build_archive "amd64"
 
-(cd "${DIST_DIR}" && shasum -a 256 *.tar.gz > checksums.txt)
+if command -v shasum >/dev/null 2>&1; then
+  (cd "${DIST_DIR}" && shasum -a 256 *.tar.gz > checksums.txt)
+else
+  (cd "${DIST_DIR}" && sha256sum *.tar.gz > checksums.txt)
+fi
 ls -lh "${DIST_DIR}"

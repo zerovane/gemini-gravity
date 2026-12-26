@@ -1,50 +1,16 @@
 # gemini-gravity
 
-English | [简体中文](./README.zh-CN.md)
+**English** · [简体中文](./README.zh-CN.md) · [Latest Release](../../releases/latest) · [CI Runs](../../actions) · [MIT License](./LICENSE)
 
-> **Give Gemini for macOS local gravity** — native atomic file writer, persistent macOS PTY terminal pool, and local `stdio` MCP hub in one zero-dependency Go binary.
+> **Give Gemini for macOS real local gravity** — hash-verified atomic file patching, persistent PTY sessions past the 25-second timeout, a `<1ms` local `stdio` MCP hub, and a compaction-proof dual bridge in one **~3.8 MB zero-dependency Go binary**.
 
-**gemini-gravity** turns **Gemini for macOS** into a stateful local engineering console via its native **Local MCP (`stdio`)** channel. Instead of wrestling with sandbox permission errors, 25-second hard tool timeouts, context-compaction MCP drops, or configuring dozens of separate local MCP servers, you connect **one** lightweight binary backed by a `launchd` host-bridge daemon.
+**Gemini for macOS** supports local `stdio` MCP servers, which makes it tantalizingly close to a native coding agent. In real engineering sessions, however, five walls hit fast: **App Sandbox `Operation not permitted` errors (`status 126`)**, a **~25-second hard tool timeout** that kills builds and tests, **long-chat Context Compaction** silently dropping custom MCP tools, **cold-start & RAM bloat** when mounting multiple Node/Python MCP servers, and **blind full-file overwrites**.
 
-## Why `gemini-gravity`?
+**`gemini-gravity`** solves all five with one lightweight binary and a user-level `launchd` host-bridge daemon — no public tunnels, no Docker, no Node/Python runtime required.
 
-| Gemini for macOS Local MCP Friction | How `gemini-gravity` Solves It |
-| :--- | :--- |
-| **macOS Sandbox Isolation (`status 126`)** | Splits a tiny sandbox-safe `stdio` shim (`~/.local/bin/gemini-gravity`) from a user-managed `launchd` host-bridge daemon over a `0600` Unix Domain Socket. |
-| **Long-Chat Compaction Dropping MCP** | Maintains a UID-owned `0700` named-pipe fallback bridge (`/tmp/gemini-gravity-<uid>/ggrav call ...`) so the Custom Skill seamlessly continues stateful PTY & MCP Hub work even if context compaction drops MCP tool declarations. |
-| **~25s Hard Tool Call Timeout** | Fast/Slow lane scheduler + automatic 10s sync-to-async PTY promotion. Long builds/tests stream via `term_wait` (capped at 18s) with active subprocess diagnostics on silent timeouts. |
-| **Unsafe Blind File Overwrites** | `fs_read` issues a 12-char `file_hash`; `writer_patch` enforces hash verification, writes atomically (`fsync` + `rename`), and saves single-file snapshots for 1-step `writer_revert`. |
-| **Local `stdio` MCP Sprawl** | Aggregates your local `stdio` MCP servers (`~/.gemini-gravity/mcp.json`) with `<1ms` cached tool discovery, lazy spawning, sanitized `stderr` crash diagnostics, idle TTL eviction, and `-PGID` cleanup. |
+## Try It in 30 Seconds
 
-## Architecture
-
-```mermaid
-flowchart TB
-    G["Gemini for macOS (Local MCP + Custom Skill)"] -->|"Primary: Concurrent stdio JSON-RPC"| S["gemini-gravity --transport stdio"]
-    G -.->|"Compaction Fallback: client:run_command"| F["/tmp/gemini-gravity-UID/ggrav call (0700 Named Pipe)"]
-    S -->|"Multiplexed Unix Socket (0600)"| D["gemini-gravity daemon (launchd Host Bridge)"]
-    F -.->|"Kernel FIFO IPC (~1-2ms)"| D
-    D --> P["Policy Guard (Workspace Allowlist / Command Denylist / 10MB Rotated audit.jsonl)"]
-    P --> FS["Explorer & Atomic Writer (tree / rg / read / hash-checked patch / snapshot revert)"]
-    P --> PTY["Persistent PTY Pool (2MB Ring Buffer / PYTHONUNBUFFERED=1 / Active Process Snapshot)"]
-    P --> HUB["Downstream Local MCP Hub (mcp.json / Schema Cache / Sanitized stderr Tail / Idle TTL)"]
-```
-
-## Performance Baseline (Apple Silicon)
-
-- **Cold start (`stdio` shim)**: `< 10ms` (zero external runtime dependencies, ~3.8MB binary)
-- **Fast-lane tools (`fs_read`, `fs_tree`, `hub_list`)**: `P99 < 20ms`
-- **Atomic patch + snapshot (`writer_patch`)**: `P99 < 30ms`
-- **Idle daemon footprint**: `< 25MB` RAM, `~0%` CPU (event-driven, downstream MCPs auto-evict on idle TTL)
-
-## Quick Start
-
-### Option A: Prebuilt Release Bundle (No Go Required)
-
-1. Download `gemini-gravity-v0.1.1-darwin-arm64.tar.gz` (Apple Silicon) or `amd64` from **Releases** and extract it.
-2. Double-click **`Install-Gemini-Gravity.command`** (or run it in Terminal). It installs `~/.local/bin/gemini-gravity` (`ggrav`), clears quarantine attributes, registers/kickstarts the `launchd` host-bridge daemon, and runs `gemini-gravity doctor`.
-
-### Option B: Build from Source
+### Option 1: Build & Install from Source (Go 1.23+)
 
 ```bash
 git clone https://github.com/zerovane/gemini-gravity.git
@@ -52,36 +18,114 @@ cd gemini-gravity
 ./scripts/install.sh
 ```
 
+### Option 2: Prebuilt Release Bundle (No Go Required)
+
+1. Download `gemini-gravity-<version>-darwin-arm64.tar.gz` (Apple Silicon) or `amd64` (Intel) from **[Releases](../../releases/latest)** and extract it.
+2. Double-click **`Install-Gemini-Gravity.command`** (or run it in Terminal). It installs `~/.local/bin/gemini-gravity` (`ggrav`), signs the binary for stable macOS TCC permissions, starts the `launchd` daemon, and runs `ggrav doctor`.
+
 ### Connect to Gemini for macOS
 
-1. Open **Gemini Settings → Connectors → Custom Apps → Local MCP**:
+1. **Gemini Settings → Connectors → Custom Apps → Local MCP**
    - **Name**: `gemini-gravity`
    - **Command**: `~/.local/bin/gemini-gravity --transport stdio`
-2. Open **Gemini Settings → Skills** and import `skills/gemini-gravity/SKILL.md` to enable the structured **Explore → Plan → Patch → Verify** workflow (including automatic FIFO fallback across context compaction).
+2. **Gemini Settings → Skills** → Import `skills/gemini-gravity/SKILL.md` to enable the structured **Explore → Plan → Atomic Patch → PTY Verify** workflow (with automatic fallback across context compaction).
 
-## 12 Flat-Schema MCP Tools
+## Before vs. After
 
-| Tool | Lane | Hint | Description |
+| Real Pain in Gemini for macOS | Raw Local MCP / Connected Folders | With `gemini-gravity` |
+| :--- | :--- | :--- |
+| **macOS Sandbox (`status 126`)** | Child MCP processes inherit App Sandbox restrictions and fail on developer paths | Thin sandbox-safe `stdio` shim bridges to a user-owned `launchd` daemon; TCC-stable code signing remembers `~/Documents` access across upgrades |
+| **~25s Hard Tool Timeout** | `go test`, `npm run build`, or slow `git` calls get severed mid-flight | Fast/Slow lane scheduler auto-promotes commands `>10s` to persistent background PTYs; `term_wait` streams output and diagnoses silent hangs |
+| **Long-Chat Compaction Drops MCP** | After context compaction, custom MCP tools disappear until you open a new chat | Automatic `/tmp/gemini-gravity-<uid>` (`0700`) kernel FIFO secondary bridge continues active PTY sessions & MCP Hub calls with zero popups |
+| **Local MCP Sprawl (Node / Python)** | Mounting 7–10 `stdio` MCPs cold-spawns runtimes on startup and bloats prompt schemas | Point `~/.gemini-gravity/mcp.json` at your existing `~/.claude.json`: `<1ms` cached search across 200+ tools, lazy spawn, idle `-PGID` eviction |
+| **File Edits & Rollbacks** | Full-file overwrites or per-turn Connected Folder backup banners | `fs_read` issues a 12-char `file_hash`; `writer_patch` applies atomic single or multi-hunk (`edits_json`) edits with instant `writer_revert` snapshots |
+| **Noisy Logs & Silent Hangs** | ANSI color codes, `\r` progress bars, and buffered Python stdout flood or stall context | 2 MB ring buffer strips ANSI/`\r`, injects `PYTHONUNBUFFERED=1`, caps responses at 16 KB, and surfaces sanitized 4 KB `stderr` tails on MCP crashes |
+
+## Three Workflows That Change Daily Use
+
+### 1. Reuse Your Existing Claude Code / Cursor MCP Ecosystem in `<1ms`
+
+Already have local `stdio` MCP servers configured in `~/.claude.json` or an existing `mcp.json`? Symlink it once:
+
+```bash
+ln -sf ~/.claude.json ~/.gemini-gravity/mcp.json
+ggrav call hub_list '{"refresh":true}'
+```
+
+- **Zero cold-start tax**: Tool schemas are cached on disk (`~/.gemini-gravity/cache/mcp_tools.json`). Even with **200+ tools across 8+ servers**, `hub_list` returns a compact overview or keyword `query` match in **`< 1ms`** without spawning a single child process.
+- **Self-cleaning lifecycle**: Servers spawn lazily on first `hub_call`, auto-respawn if a process crashes, surface sanitized `[stderr]` tracebacks on startup failures, and terminate cleanly by process group (`-PGID`) after idle TTL (default 10 min).
+
+### 2. Run Long Builds, Dev Servers & Slow Network Tasks Past the 25s Wall
+
+Commands that finish within 10 seconds return synchronously in one turn. Longer builds, test suites, or dev servers seamlessly promote to stateful background PTY sessions:
+
+```text
+session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
+(promoted to async background PTY — call term_wait with session_id and cursor to continue)
+```
+
+If a command goes silent (for example, a stalled proxy upload or a slow compile), `term_wait` automatically attaches a live subprocess snapshot on timeout instead of leaving the agent guessing:
+
+```text
+session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
+(no new output after 15s — active: pid=48210 cpu=0.2% mem=18.0MB elapsed=01:42 cmd="git-remote-https origin ...")
+```
+
+### 3. Atomic Multi-Hunk Patching with Instant Snapshot Rollback
+
+Every edit verifies the exact 12-character SHA-256 prefix (`file_hash`) from `fs_read`, writes via `temp -> fsync -> chmod -> rename`, and records a lightweight single-file snapshot:
+
+- **Never clobber concurrent edits**: Stale `file_hash` values fail fast before touching disk.
+- **Multi-hunk in one round-trip**: Pass `edits_json` to update multiple non-contiguous blocks atomically.
+- **One-step undo**: `writer_revert` restores the exact prior bytes (or removes newly created files) by `snapshot_id`.
+
+## Architecture
+
+```mermaid
+flowchart TB
+    G["Gemini for macOS (Local MCP + Custom Skill)"] -->|"Primary: Concurrent stdio JSON-RPC (Zero HOL Blocking)"| S["gemini-gravity --transport stdio"]
+    G -.->|"Compaction Fallback: Sandboxed client:run_command"| F["/tmp/gemini-gravity-UID/ggrav call (0700 Named Pipe)"]
+    S -->|"Multiplexed Unix Socket (0600)"| D["gemini-gravity daemon (launchd Host Bridge)"]
+    F -.->|"Kernel FIFO Event Wakeup (~1-2ms)"| D
+    D --> P["Policy Guard (Symlink-Resolved Roots / Command Denylist / 10 MiB Rotated audit.jsonl)"]
+    P --> FS["Explorer & Atomic Writer (tree / rg / read / hash-checked patch / snapshot revert)"]
+    P --> PTY["Persistent PTY Pool (2MB Ring Buffer / PYTHONUNBUFFERED=1 / Active Subprocess Snapshot)"]
+    P --> HUB["Downstream Local MCP Hub (mcp.json / <1ms Schema Cache / Sanitized stderr / Idle -PGID Reap)"]
+```
+
+### Measured Footprint on Apple Silicon
+
+- **Binary size**: `~3.8 MB` static Go binary (`CGO_ENABLED=0`, zero external dependencies)
+- **Cold start (`stdio` shim)**: `< 10 ms`
+- **Fast-lane tools (`fs_tree`, `fs_read`, `hub_list`)**: `P99 < 20 ms`
+- **Atomic patch + snapshot (`writer_patch`)**: `P99 < 30 ms`
+- **Idle daemon footprint**: `< 25 MB` RAM, `0%` CPU (pure kernel event/pipe waits)
+
+## Why Exactly 12 Flat-Schema Tools?
+
+Dumping dozens of deeply nested schemas into an LLM context degrades tool-selection accuracy and accelerates context compaction. `gemini-gravity` keeps its top-level surface fixed at **12 flat, orthogonal tools** while routing unlimited downstream MCP tools behind `hub_list` / `hub_schema` / `hub_call`:
+
+| Tool | Lane | Hint | Purpose |
 | :--- | :--- | :--- | :--- |
-| `fs_tree` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build artifacts (5s cache) |
-| `fs_search` | Slow | `readOnly` | Ripgrep-backed code search with native pure-Go fallback |
-| `fs_read` | Fast | `readOnly` | 1-indexed line-range reader returning numbered lines + `file_hash` |
-| `git_status_diff` | Fast | `readOnly` | Concise `git status --short` and unified working-tree or staged diff |
-| `writer_patch` | Fast | Write | Atomic create or single/multi-hunk (`edits_json`) patch with `file_hash` check + auto snapshot |
-| `writer_revert` | Fast | Write | Instant file rollback using `snapshot_id` |
-| `term_run` | Slow | Exec | Execute command in macOS PTY (`PYTHONUNBUFFERED=1`); promotes to async background session after 10s |
-| `term_wait` | Slow | `readOnly` | Wait up to 18s for incremental output (`cursor`) or exit; reports active subprocess diagnostics on silent timeouts |
-| `term_input` | Fast | Exec | Send stdin text, `CTRL_C`, or `STOP` (kills full `-PGID` process group) |
-| `hub_list` | Fast | `readOnly` | List/search (`query`) downstream local MCP servers & cached tools (`<1ms`, auto compact summary for large hubs) |
-| `hub_schema` | Fast | `readOnly` | Inspect full JSON input schema for `server.tool` |
-| `hub_call` | Slow | Exec | Call downstream local `stdio` MCP tool (lazy spawn, auto-respawn, sanitized `stderr` tail, idle TTL eviction) |
+| `fs_tree` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build folders (5s cache) |
+| `fs_search` | Slow | `readOnly` | Ripgrep-powered code search with automatic pure-Go native fallback |
+| `fs_read` | Fast | `readOnly` | 1-indexed line-range reader returning numbered lines and `file_hash` |
+| `git_status_diff` | Fast | `readOnly` | Concise `git status --short` plus working-tree or `--cached` unified diff |
+| `writer_patch` | Fast | Write | Atomic file creation or single/multi-hunk (`edits_json`) patch with `file_hash` check + snapshot |
+| `writer_revert` | Fast | Write | Instant single-file rollback by `snapshot_id` |
+| `term_run` | Slow | Exec | Run commands in a macOS PTY (`PYTHONUNBUFFERED=1`); auto-promotes to background after 10s |
+| `term_wait` | Slow | `readOnly` | Incremental `cursor` polling (up to 18s) with active subprocess diagnostics on silent timeouts |
+| `term_input` | Fast | Exec | Send stdin text, `CTRL_C`, or `STOP` (terminates full `-PGID` process tree) |
+| `hub_list` | Fast | `readOnly` | Browse or `query`-search downstream local MCP servers & cached tools in `<1ms` |
+| `hub_schema` | Fast | `readOnly` | Fetch full JSON input schema on demand for a single `server.tool` |
+| `hub_call` | Slow | Exec | Invoke downstream `stdio` MCP tools (lazy spawn, crash respawn, sanitized `stderr`, idle eviction) |
 
-## Configuration & CLI
+## Zero-Restart Configuration & CLI
 
-Runtime files live in `~/.gemini-gravity/` (`0700` permissions). Both `config.json` and `mcp.json` (including symlink targets) are **auto-reloaded on `mtime` changes** without restarting the daemon:
+All runtime state lives under `~/.gemini-gravity/` (`0700`). Both **`config.json`** and **`mcp.json`** (including symlinked files) **auto-reload on `mtime` changes** — edit and save without restarting the daemon:
 
-- `~/.gemini-gravity/config.json`: Workspace `allowed_roots` (default `~/Documents` and `~/Projects`), `deny_path_patterns` (`.env`, `.ssh`, `*.pem`, `*.key`), `deny_command_patterns`, payload budgets, and timeouts.
-- `~/.gemini-gravity/mcp.json`: Standard `mcpServers` config for aggregating local `stdio` MCP servers:
+- **`~/.gemini-gravity/config.json`**: `allowed_roots` (defaults to `~/Documents` and `~/Projects`), `deny_path_patterns`, `deny_command_patterns`, payload caps, and lane timeouts.
+- **`~/.gemini-gravity/mcp.json`**: Standard `mcpServers` format:
 
 ```json
 {
@@ -95,35 +139,27 @@ Runtime files live in `~/.gemini-gravity/` (`0700` permissions). Both `config.js
 }
 ```
 
-CLI subcommands (`~/.local/bin/ggrav` or `/tmp/gemini-gravity-$(id -u)/ggrav`):
+Handy CLI commands (`~/.local/bin/ggrav` or `/tmp/gemini-gravity-$(id -u)/ggrav`):
 
 ```bash
-ggrav status
-ggrav doctor
-ggrav tools
-ggrav call fs_tree '{"path":"~/Documents"}'
-ggrav reload
-ggrav uninstall          # keeps ~/.gemini-gravity config & snapshots (add --purge to remove all)
+ggrav doctor                                   # Health check for socket, FIFO bridge, roots & hub
+ggrav status                                   # Live daemon uptime, active PTYs & running MCP count
+ggrav tools                                    # List all 12 built-in tools
+ggrav call fs_tree '{"path":"~/Documents"}'    # Direct CLI / sandbox-fallback tool invocation
+ggrav reload                                   # Force immediate config & hub cache reload
+ggrav uninstall                                # Remove daemon & binaries (add --purge to delete ~/.gemini-gravity)
 ```
 
-## Packaging a Release
+## Security & Privacy by Default
 
-```bash
-./scripts/package.sh v0.1.1
-```
-
-Produces `darwin-arm64` and `darwin-amd64` bundles plus `checksums.txt` under `dist/`. Pushing a `v*` Git tag automatically triggers GitHub Actions to test, package, and publish a GitHub Release.
-
-## Security Model
-
-- **Strict Root Containment**: Every path is symlink-resolved (`EvalSymlinks`) and checked against `allowed_roots` before read/write/exec across both Unix Socket and FIFO transports.
-- **Hardened `/tmp` Fallback Ownership**: `/tmp/gemini-gravity-<uid>` enforces `Lstat` non-symlink verification, strict current-UID ownership, and `0700` permissions.
-- **Sensitive File Shield**: `.env*`, `.ssh`, `.aws`, `.gnupg`, `*.pem`, `*.key`, `id_rsa`, and `id_ed25519` are blocked by default.
-- **Destructive Command Guard**: `sudo`, `rm -rf /`, `git push --force`, `curl | sh`, and `mkfs` are rejected at the policy layer.
-- **Redacted & Bounded Audit Trail**: Every call is recorded to `~/.gemini-gravity/logs/audit.jsonl` (auto-rotated at 10 MiB) with automatic token, PAT, and URL basic-auth masking.
+- **Symlink-Resolved Root Containment**: Every path passes through `EvalSymlinks` (including missing leaf paths) and must reside inside `allowed_roots` across both Unix Socket and FIFO transports.
+- **Sensitive Credential Shield**: `.env*`, `.ssh`, `.aws`, `.gnupg`, `*.pem`, `*.key`, `id_rsa`, and `id_ed25519` are blocked by default.
+- **Destructive Command Guard**: Rejects `sudo`, `rm -rf /`, `git push --force`, `curl | sh`, `mkfs`, and `dd if=` at the policy layer.
+- **Hardened `/tmp` Fallback Directory**: `/tmp/gemini-gravity-<uid>` enforces `Lstat` non-symlink checks, strict current-UID ownership, and `0700` permissions (the `tmux` security model).
+- **Redacted, Size-Bounded Audit Log**: Tool calls are logged to `~/.gemini-gravity/logs/audit.jsonl` with automatic 10 MiB rotation and regex masking for Bearer tokens, API keys, GitHub PATs (`ghp_*`, `github_pat_*`), and URL basic-auth credentials.
 
 ## License & Disclaimer
 
 Released under the [MIT License](./LICENSE).
 
-This is an independent, unofficial community open-source project and is not affiliated with, endorsed by, or sponsored by Google LLC. Gemini is a trademark of Google LLC.
+`gemini-gravity` is an independent community open-source project and is not affiliated with, endorsed by, or sponsored by Google LLC. Gemini and macOS are trademarks of their respective owners.
