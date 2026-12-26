@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +38,12 @@ func main() {
 		case "daemon":
 			runDaemon()
 			return
+		case "call":
+			runCall(os.Args[2:])
+			return
+		case "tools":
+			runTools()
+			return
 		case "status":
 			runControl("status")
 			return
@@ -50,10 +58,10 @@ func main() {
 			runUninstall(purge)
 			return
 		case "version":
-			fmt.Printf("%s %s\n", mcp.ServerName, mcp.ServerVersion)
+			fmt.Printf("%s %s\n", mcp.ServerName, protocol.Version)
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | call <tool> [json|--stdin] | tools | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
 			os.Exit(2)
 		}
 	}
@@ -85,11 +93,12 @@ func runDaemon() {
 
 	router := bridge.NewRouter(paths, cfg, mcpCfg)
 	daemon := bridge.NewDaemon(router, paths.SocketPath)
+	daemon.SetFallbackDir(paths.FallbackDir)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Fprintf(os.Stderr, "[gemini-gravity] host-bridge listening on %s\n", paths.SocketPath)
+	fmt.Fprintf(os.Stderr, "[gemini-gravity] host-bridge listening on %s (fallback: %s)\n", paths.SocketPath, paths.FallbackDir)
 	if err := daemon.Serve(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "daemon error: %v\n", err)
 		os.Exit(1)
@@ -117,7 +126,7 @@ func runStdio(direct bool) {
 		defer router.Shutdown()
 		backend = &localBackend{router: router}
 	} else {
-		client := bridge.NewClient(paths.SocketPath)
+		client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
 		defer client.Close()
 		backend = client
 	}
@@ -129,9 +138,134 @@ func runStdio(direct bool) {
 	}
 }
 
+func runCall(rawArgs []string) {
+	if len(rawArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: ggrav call <tool_name> ['{\"key\":\"val\"}' | --stdin] [--raw] [--timeout 20]")
+		os.Exit(2)
+	}
+	toolName := ""
+	jsonArg := ""
+	fromStdin := false
+	rawOut := false
+	timeoutSec := 20
+
+	for i := 0; i < len(rawArgs); i++ {
+		a := rawArgs[i]
+		switch a {
+		case "--stdin":
+			fromStdin = true
+		case "--raw":
+			rawOut = true
+		case "--timeout":
+			if i+1 < len(rawArgs) {
+				i++
+				_, _ = fmt.Sscanf(rawArgs[i], "%d", &timeoutSec)
+			}
+		default:
+			if strings.HasPrefix(a, "-") && toolName == "" {
+				fmt.Fprintf(os.Stderr, "unknown flag %q\n", a)
+				os.Exit(2)
+			}
+			if toolName == "" {
+				toolName = a
+			} else if jsonArg == "" {
+				jsonArg = a
+			}
+		}
+	}
+	if toolName == "" {
+		fmt.Fprintln(os.Stderr, "error: tool_name is required")
+		os.Exit(2)
+	}
+	if fromStdin {
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read stdin failed: %v\n", err)
+			os.Exit(1)
+		}
+		jsonArg = strings.TrimSpace(string(b))
+	}
+
+	parsedArgs := map[string]any{}
+	if strings.TrimSpace(jsonArg) != "" {
+		if err := json.Unmarshal([]byte(jsonArg), &parsedArgs); err != nil {
+			fmt.Fprintf(os.Stderr, "invalid JSON arguments: %v\n", err)
+			os.Exit(2)
+		}
+	}
+
+	if timeoutSec <= 0 {
+		timeoutSec = 20
+	}
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	defer cancel()
+
+	res, err := client.CallTool(ctx, toolName, parsedArgs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "call %s failed: %v\n", toolName, err)
+		os.Exit(1)
+	}
+
+	if rawOut {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		if res.IsError {
+			os.Exit(1)
+		}
+		return
+	}
+
+	var out strings.Builder
+	for i, c := range res.Content {
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		if c.Type == "text" {
+			out.WriteString(c.Text)
+		} else {
+			b, _ := json.Marshal(c)
+			out.Write(b)
+		}
+	}
+	text := out.String()
+	if res.IsError {
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		fmt.Fprint(os.Stderr, text)
+		os.Exit(1)
+	}
+	if !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	fmt.Print(text)
+}
+
+func runTools() {
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	tools, err := client.ListTools(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "list tools failed: %v\n", err)
+		os.Exit(1)
+	}
+	for _, t := range tools {
+		fmt.Printf("- %-16s %s\n", t.Name, t.Description)
+	}
+}
+
 func runControl(method string) {
 	paths := config.ResolvePaths()
-	client := bridge.NewClient(paths.SocketPath)
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
 	defer client.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -153,10 +287,13 @@ func runDoctor() {
 	cfg, cfgErr := config.LoadOrInitConfig(paths)
 	mcpCfg, mcpErr := config.LoadOrInitMCPConfig(paths)
 
+	_, wakeErr := os.Lstat(filepath.Join(paths.FallbackDir, "wake.fifo"))
 	report := map[string]any{
-		"version":         mcp.ServerVersion,
+		"version":         protocol.Version,
 		"home_dir":        paths.HomeDir,
 		"socket_path":     paths.SocketPath,
+		"fallback_dir":    paths.FallbackDir,
+		"fallback_ready":  wakeErr == nil,
 		"config_ok":       cfgErr == nil,
 		"mcp_config_ok":   mcpErr == nil,
 		"daemon_running":  false,
@@ -168,7 +305,7 @@ func runDoctor() {
 		report["downstream_mcps"] = len(mcpCfg.MCPServers)
 	}
 
-	client := bridge.NewClient(paths.SocketPath)
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -194,6 +331,9 @@ func runUninstall(purge bool) {
 	_ = exec.Command("/bin/launchctl", "bootout", fmt.Sprintf("gui/%d/com.gemini-gravity.daemon", uid)).Run()
 	_ = os.Remove(plistPath)
 	_ = os.Remove(paths.SocketPath)
+	if paths.FallbackDir != "" {
+		_ = os.RemoveAll(paths.FallbackDir)
+	}
 	_ = os.Remove(binPath)
 	_ = os.Remove(shortBin)
 
@@ -204,4 +344,3 @@ func runUninstall(purge bool) {
 		fmt.Printf("Uninstalled gemini-gravity daemon & binaries (kept %s; pass --purge to remove).\n", paths.HomeDir)
 	}
 }
-

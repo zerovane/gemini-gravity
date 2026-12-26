@@ -53,7 +53,7 @@ func BuildAugmentedEnv(extra map[string]string) (string, []string) {
 	}
 	fullPath := strings.Join(dedup, string(os.PathListSeparator))
 
-	overrides := make(map[string]string, len(extra)+1)
+	overrides := make(map[string]string, len(extra)+2)
 	for k, v := range extra {
 		if k != "PATH" {
 			overrides[k] = v
@@ -62,17 +62,27 @@ func BuildAugmentedEnv(extra map[string]string) (string, []string) {
 	overrides["PATH"] = fullPath
 
 	baseEnv := os.Environ()
-	env := make([]string, 0, len(baseEnv)+len(overrides))
+	hasPyUnbuffered := false
+	if _, ok := overrides["PYTHONUNBUFFERED"]; ok {
+		hasPyUnbuffered = true
+	}
+	env := make([]string, 0, len(baseEnv)+len(overrides)+1)
 	for _, kv := range baseEnv {
 		eq := strings.IndexByte(kv, '=')
 		if eq <= 0 {
 			continue
 		}
 		key := kv[:eq]
+		if key == "PYTHONUNBUFFERED" {
+			hasPyUnbuffered = true
+		}
 		if _, exists := overrides[key]; exists {
 			continue
 		}
 		env = append(env, kv)
+	}
+	if !hasPyUnbuffered {
+		overrides["PYTHONUNBUFFERED"] = "1"
 	}
 	for k, v := range overrides {
 		env = append(env, k+"="+v)

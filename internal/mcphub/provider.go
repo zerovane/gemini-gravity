@@ -32,20 +32,67 @@ type DownstreamTool struct {
 type DownstreamClient interface {
 	ListTools(ctx context.Context) ([]DownstreamTool, error)
 	CallTool(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error)
+	Alive() bool
 	Close() error
 }
 
+// tailBuffer retains the last max bytes written to a child process stderr for fast crash diagnostics.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func newTailBuffer(max int) *tailBuffer {
+	return &tailBuffer{max: max}
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	t.mu.Lock()
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > t.max {
+		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
+	}
+	t.mu.Unlock()
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	raw := string(t.buf)
+	t.mu.Unlock()
+	return policy.SanitizeText(strings.TrimSpace(raw))
+}
+
 type stdioClient struct {
-	name   string
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
+	name     string
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   *tailBuffer
+	waitDone chan struct{}
 
 	writeMu sync.Mutex
 	pendMu  sync.Mutex
 	pending map[int64]chan jsonRPCResp
 	seq     atomic.Int64
 	closed  atomic.Bool
+}
+
+func (c *stdioClient) formatErr(base error) error {
+	if base == nil {
+		return nil
+	}
+	if tail := c.stderr.String(); tail != "" {
+		return fmt.Errorf("%w\n[stderr]: %s", base, tail)
+	}
+	return base
 }
 
 type jsonRPCResp struct {
@@ -82,27 +129,35 @@ func startStdioClient(name string, cfg config.MCPServerConfig) (*stdioClient, er
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
+	stderrBuf := newTailBuffer(4096)
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 
 	c := &stdioClient{
-		name:    name,
-		cmd:     cmd,
-		stdin:   stdin,
-		stdout:  stdout,
-		pending: make(map[int64]chan jsonRPCResp),
+		name:     name,
+		cmd:      cmd,
+		stdin:    stdin,
+		stdout:   stdout,
+		stderr:   stderrBuf,
+		waitDone: make(chan struct{}),
+		pending:  make(map[int64]chan jsonRPCResp),
 	}
 	go c.readLoop()
+	go func() {
+		_ = cmd.Wait()
+		c.closed.Store(true)
+		close(c.waitDone)
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
 	_, err = c.request(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
-		"clientInfo":      map[string]any{"name": "gemini-gravity-hub", "version": "0.1.0"},
+		"clientInfo":      map[string]any{"name": "gemini-gravity-hub", "version": protocol.Version},
 	})
 	if err != nil {
 		_ = c.Close()
@@ -148,7 +203,7 @@ func (c *stdioClient) readLoop() {
 
 func (c *stdioClient) request(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	if c.closed.Load() {
-		return nil, fmt.Errorf("downstream mcp %q is closed", c.name)
+		return nil, c.formatErr(fmt.Errorf("downstream mcp %q is closed", c.name))
 	}
 	id := c.seq.Add(1)
 	ch := make(chan jsonRPCResp, 1)
@@ -169,13 +224,13 @@ func (c *stdioClient) request(ctx context.Context, method string, params any) (j
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()
-		return nil, err
+		return nil, c.formatErr(err)
 	}
 
 	select {
 	case resp, ok := <-ch:
 		if !ok {
-			return nil, fmt.Errorf("downstream mcp %q disconnected", c.name)
+			return nil, c.formatErr(fmt.Errorf("downstream mcp %q disconnected", c.name))
 		}
 		if resp.Error != nil {
 			return nil, fmt.Errorf("mcp error %d: %s", resp.Error.Code, resp.Error.Message)
@@ -233,20 +288,22 @@ func (c *stdioClient) CallTool(ctx context.Context, toolName string, args map[st
 	return &res, nil
 }
 
+func (c *stdioClient) Alive() bool {
+	return !c.closed.Load()
+}
+
 func (c *stdioClient) Close() error {
 	c.closed.Store(true)
 	_ = c.stdin.Close()
 	if c.cmd != nil && c.cmd.Process != nil {
 		_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGTERM)
-		done := make(chan struct{})
-		go func() {
-			_ = c.cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(1500 * time.Millisecond):
-			_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+		if c.waitDone != nil {
+			select {
+			case <-c.waitDone:
+			case <-time.After(1500 * time.Millisecond):
+				_ = syscall.Kill(-c.cmd.Process.Pid, syscall.SIGKILL)
+				<-c.waitDone
+			}
 		}
 	}
 	return nil
@@ -703,9 +760,16 @@ func (p *Provider) ensureClient(serverName string) (DownstreamClient, config.MCP
 		return nil, config.MCPServerConfig{}, fmt.Errorf("server %q is not configured or disabled", serverName)
 	}
 	if ms, exists := p.active[serverName]; exists {
-		ms.lastUsed = time.Now()
+		if ms.client.Alive() {
+			ms.lastUsed = time.Now()
+			p.mu.Unlock()
+			return ms.client, cfg, nil
+		}
+		dead := ms.client
+		delete(p.active, serverName)
 		p.mu.Unlock()
-		return ms.client, cfg, nil
+		_ = dead.Close()
+		p.mu.Lock()
 	}
 	p.mu.Unlock()
 

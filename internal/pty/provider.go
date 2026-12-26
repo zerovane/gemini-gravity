@@ -1,6 +1,7 @@
 package pty
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -84,10 +86,11 @@ type Session struct {
 	Cwd       string
 	CreatedAt time.Time
 
-	cmd    *exec.Cmd
-	master *os.File
-	ring   *RingBuffer
-	logF   *os.File
+	cmd     *exec.Cmd
+	master  *os.File
+	ring    *RingBuffer
+	logF    *os.File
+	logPath string
 
 	mu       sync.RWMutex
 	running  bool
@@ -116,6 +119,7 @@ func NewProvider(guard *policy.Guard, logsDir string, bus *events.Bus) *Provider
 		sessions: make(map[string]*Session),
 		stopCh:   make(chan struct{}),
 	}
+	p.PruneOrphanLogs(24*time.Hour, 64)
 	go p.reapLoop()
 	return p
 }
@@ -142,7 +146,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "term_wait",
-			Description: "Poll or wait (up to 18s) for incremental output or completion of an active PTY session without hitting Gemini's 25s timeout.",
+			Description: "Poll or wait (up to 18s) for incremental output or completion of an active PTY session without hitting Gemini's 25s timeout. Includes an active subprocess diagnostic hint on silent timeouts.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -225,37 +229,42 @@ func (p *Provider) reapLoop() {
 			return
 		case <-ticker.C:
 			p.PruneExitedSessions(30*time.Minute, 32)
+			p.PruneOrphanLogs(24*time.Hour, 64)
 		}
 	}
 }
 
 // PruneExitedSessions evicts exited PTY sessions older than maxAge or beyond maxExited count
-// so long-running launchd daemons never accumulate stale 2MB RingBuffers in memory.
+// and removes their session log files so long-running launchd daemons leak neither RAM nor disk.
 func (p *Provider) PruneExitedSessions(maxAge time.Duration, maxExited int) int {
 	now := time.Now().UTC()
 	p.mu.Lock()
-	defer p.mu.Unlock()
-
 	type exitedItem struct {
 		id       string
 		exitedAt time.Time
+		logPath  string
 	}
 	var exited []exitedItem
+	var logsToRemove []string
 	removed := 0
 	for id, s := range p.sessions {
 		s.mu.RLock()
 		running := s.running
 		exAt := s.exitedAt
+		lp := s.logPath
 		s.mu.RUnlock()
 		if running {
 			continue
 		}
 		if maxAge >= 0 && !exAt.IsZero() && now.Sub(exAt) >= maxAge {
 			delete(p.sessions, id)
+			if lp != "" {
+				logsToRemove = append(logsToRemove, lp)
+			}
 			removed++
 			continue
 		}
-		exited = append(exited, exitedItem{id: id, exitedAt: exAt})
+		exited = append(exited, exitedItem{id: id, exitedAt: exAt, logPath: lp})
 	}
 	if maxExited > 0 && len(exited) > maxExited {
 		sort.Slice(exited, func(i, j int) bool {
@@ -264,7 +273,82 @@ func (p *Provider) PruneExitedSessions(maxAge time.Duration, maxExited int) int 
 		excess := len(exited) - maxExited
 		for i := 0; i < excess; i++ {
 			delete(p.sessions, exited[i].id)
+			if exited[i].logPath != "" {
+				logsToRemove = append(logsToRemove, exited[i].logPath)
+			}
 			removed++
+		}
+	}
+	p.mu.Unlock()
+
+	for _, lp := range logsToRemove {
+		_ = os.Remove(lp)
+	}
+	return removed
+}
+
+// PruneOrphanLogs removes stale PTY log files from previous daemon runs that are older than maxAge
+// or exceed maxFiles while preserving logs of currently tracked sessions.
+func (p *Provider) PruneOrphanLogs(maxAge time.Duration, maxFiles int) int {
+	if p.logsDir == "" {
+		return 0
+	}
+	entries, err := os.ReadDir(p.logsDir)
+	if err != nil {
+		return 0
+	}
+
+	p.mu.RLock()
+	activeFiles := make(map[string]bool, len(p.sessions))
+	for _, s := range p.sessions {
+		if s.logPath != "" {
+			activeFiles[filepath.Base(s.logPath)] = true
+		}
+	}
+	p.mu.RUnlock()
+
+	type logEntry struct {
+		path    string
+		modTime time.Time
+	}
+	now := time.Now()
+	var orphans []logEntry
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		if activeFiles[e.Name()] {
+			continue
+		}
+		fullPath := filepath.Join(p.logsDir, e.Name())
+		info, infoErr := e.Info()
+		if infoErr != nil {
+			continue
+		}
+		if maxAge >= 0 && now.Sub(info.ModTime()) >= maxAge {
+			if os.Remove(fullPath) == nil {
+				removed++
+			}
+			continue
+		}
+		orphans = append(orphans, logEntry{path: fullPath, modTime: info.ModTime()})
+	}
+
+	if maxFiles >= 0 && len(orphans)+len(activeFiles) > maxFiles {
+		sort.Slice(orphans, func(i, j int) bool {
+			return orphans[i].modTime.Before(orphans[j].modTime)
+		})
+		keepOrphans := maxFiles - len(activeFiles)
+		if keepOrphans < 0 {
+			keepOrphans = 0
+		}
+		if len(orphans) > keepOrphans {
+			for _, old := range orphans[:len(orphans)-keepOrphans] {
+				if os.Remove(old.path) == nil {
+					removed++
+				}
+			}
 		}
 	}
 	return removed
@@ -370,6 +454,7 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 
 	chunk, nextCursor := sess.ring.ReadFrom(cursor)
 	status, exitCode := sess.state()
+	timedOut := false
 	if len(chunk) == 0 && status == "running" && waitSec > 0 {
 		deadline := time.NewTimer(time.Duration(waitSec) * time.Second)
 		defer deadline.Stop()
@@ -379,6 +464,7 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 		case <-sess.ring.WaitChan():
 			time.Sleep(80 * time.Millisecond)
 		case <-deadline.C:
+			timedOut = true
 		case <-ctx.Done():
 		}
 		chunk, nextCursor = sess.ring.ReadFrom(cursor)
@@ -387,12 +473,19 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 
 	cleaned := cleanTerminalOutput(string(chunk))
 	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, nextCursor)
-	return protocol.TextResult(header+cleaned, map[string]any{
+	meta := map[string]any{
 		"session_id": sess.ID,
 		"status":     status,
 		"exit_code":  exitCode,
 		"cursor":     nextCursor,
-	}), nil
+	}
+	if timedOut && len(chunk) == 0 && status == "running" {
+		if diag := inspectActiveProcess(ctx, sess); diag != "" {
+			header += fmt.Sprintf("(no new output after %ds — active: %s)\n", waitSec, diag)
+			meta["active_process"] = diag
+		}
+	}
+	return protocol.TextResult(header+cleaned, meta), nil
 }
 
 func (p *Provider) handleInput(args map[string]any) (*protocol.ToolResult, error) {
@@ -488,9 +581,11 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 	p.mu.Unlock()
 
 	var logF *os.File
+	var logPath string
 	if p.logsDir != "" {
 		_ = os.MkdirAll(p.logsDir, 0o700)
-		logF, _ = os.OpenFile(filepath.Join(p.logsDir, sid+".log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		logPath = filepath.Join(p.logsDir, sid+".log")
+		logF, _ = os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	}
 
 	sess := &Session{
@@ -502,6 +597,7 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 		master:    master,
 		ring:      NewRingBuffer(p.guard.Config().PTYRingBytes),
 		logF:      logF,
+		logPath:   logPath,
 		running:   true,
 		doneCh:    make(chan struct{}),
 	}
@@ -585,6 +681,174 @@ func stopSession(s *Session) {
 	case <-time.After(2 * time.Second):
 		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}
+}
+
+type psRow struct {
+	pid   int
+	ppid  int
+	pgid  int
+	cpu   string
+	rssKB int64
+	etime string
+	cmd   string
+}
+
+func inspectActiveProcess(ctx context.Context, s *Session) string {
+	s.mu.RLock()
+	running := s.running
+	rootPID := 0
+	if s.cmd != nil && s.cmd.Process != nil {
+		rootPID = s.cmd.Process.Pid
+	}
+	createdAt := s.CreatedAt
+	rawCmd := s.Command
+	s.mu.RUnlock()
+	if !running || rootPID <= 0 {
+		return ""
+	}
+
+	psCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(psCtx, "/bin/ps", "-axo", "pid=,ppid=,pgid=,%cpu=,rss=,etime=,command=")
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err == nil && out.Len() > 0 {
+		if parsed := parseActiveProcessFromPS(out.String(), rootPID); parsed != "" {
+			return parsed
+		}
+	}
+
+	// Fallback when running inside a restricted macOS sandbox where setuid /bin/ps is blocked.
+	elapsed := time.Since(createdAt).Round(time.Second)
+	cleanCmd := policy.SanitizeText(strings.TrimSpace(rawCmd))
+	if runes := []rune(cleanCmd); len(runes) > 110 {
+		cleanCmd = string(runes[:110]) + "..."
+	}
+	return fmt.Sprintf("pgid=%d elapsed=%s cmd=%q", rootPID, elapsed, cleanCmd)
+}
+
+func parseActiveProcessFromPS(psOut string, rootPID int) string {
+	if rootPID <= 0 || strings.TrimSpace(psOut) == "" {
+		return ""
+	}
+	byPID := make(map[int]psRow, 128)
+	for _, rawLine := range strings.Split(psOut, "\n") {
+		fields := splitFieldsN(rawLine, 7)
+		if len(fields) < 7 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(fields[0])
+		ppid, err2 := strconv.Atoi(fields[1])
+		pgid, err3 := strconv.Atoi(fields[2])
+		if err1 != nil || err2 != nil || err3 != nil || pid <= 0 {
+			continue
+		}
+		rssKB, _ := strconv.ParseInt(fields[4], 10, 64)
+		byPID[pid] = psRow{
+			pid:   pid,
+			ppid:  ppid,
+			pgid:  pgid,
+			cpu:   fields[3],
+			rssKB: rssKB,
+			etime: fields[5],
+			cmd:   fields[6],
+		}
+	}
+
+	inTree := func(r psRow) bool {
+		if r.pid == rootPID || r.pgid == rootPID {
+			return true
+		}
+		cur := r.ppid
+		for hop := 0; hop < 16 && cur > 1; hop++ {
+			if cur == rootPID {
+				return true
+			}
+			parent, ok := byPID[cur]
+			if !ok {
+				break
+			}
+			if parent.pgid == rootPID {
+				return true
+			}
+			cur = parent.ppid
+		}
+		return false
+	}
+
+	var matched []psRow
+	hasChild := make(map[int]bool)
+	for _, r := range byPID {
+		if inTree(r) {
+			matched = append(matched, r)
+		}
+	}
+	if len(matched) == 0 {
+		return ""
+	}
+	for _, r := range matched {
+		if r.pid != rootPID {
+			hasChild[r.ppid] = true
+			hasChild[rootPID] = true
+		}
+	}
+
+	var leaves []psRow
+	for _, r := range matched {
+		if !hasChild[r.pid] {
+			leaves = append(leaves, r)
+		}
+	}
+	if len(leaves) == 0 {
+		leaves = matched
+	}
+	sort.Slice(leaves, func(i, j int) bool {
+		return leaves[i].pid > leaves[j].pid
+	})
+	if len(leaves) > 2 {
+		leaves = leaves[:2]
+	}
+
+	parts := make([]string, 0, len(leaves))
+	for _, r := range leaves {
+		cleanCmd := policy.SanitizeText(strings.TrimSpace(r.cmd))
+		if runes := []rune(cleanCmd); len(runes) > 110 {
+			cleanCmd = string(runes[:110]) + "..."
+		}
+		parts = append(parts, fmt.Sprintf(
+			"pid=%d cpu=%s%% mem=%.1fMB elapsed=%s cmd=%q",
+			r.pid, r.cpu, float64(r.rssKB)/1024.0, r.etime, cleanCmd,
+		))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func splitFieldsN(s string, n int) []string {
+	s = strings.TrimSpace(s)
+	if s == "" || n <= 0 {
+		return nil
+	}
+	out := make([]string, 0, n)
+	i := 0
+	for len(out) < n-1 && i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		start := i
+		for i < len(s) && s[i] != ' ' && s[i] != '\t' {
+			i++
+		}
+		if start < i {
+			out = append(out, s[start:i])
+		}
+	}
+	for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+		i++
+	}
+	if i < len(s) {
+		out = append(out, s[i:])
+	}
+	return out
 }
 
 // cleanTerminalOutput strips ANSI escape sequences and collapses \r progress-bar overwrites.

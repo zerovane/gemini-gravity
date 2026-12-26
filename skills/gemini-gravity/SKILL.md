@@ -20,13 +20,19 @@ When working on local codebases or running local tasks through `gemini-gravity`,
 - Keep track of the returned `snapshot_id` for each edited file so you can immediately call `writer_revert` if the user wants to undo a step.
 
 ## 4. Persistent PTY & Long-Running Commands (No 25s Timeouts)
-- Run builds, tests, or scripts with `term_run` (developer CLI directories like `~/.local/bin`, `~/.npm-global/bin`, `~/go/bin`, `~/.cargo/bin`, and `/opt/homebrew/bin` are automatically on `PATH`).
-- If a command promotes to async (`status: "running"`), continue polling with `term_wait` using the returned `session_id` and `cursor` (with `wait_seconds: 15`) instead of re-running the command.
+- Run builds, tests, or scripts with `term_run` (common developer CLI paths and `PYTHONUNBUFFERED=1` are injected automatically).
+- If a command promotes to async (`status: "running"`), continue polling with `term_wait` using the returned `session_id` and `cursor` (with `wait_seconds: 15`) instead of re-running the command. On silent timeouts, `term_wait` reports the active subprocess (`pid`, `cpu`, `mem`, `elapsed`, `cmd`) so you can immediately distinguish active progress from a network/IO hang.
 - For dev servers or watchers, pass `background: true`, inspect logs with `term_wait`, and stop cleanly with `term_input(signal: "STOP")` when done.
 
 ## 5. Downstream Local MCP Hub
 - Call `hub_list` first to see available local MCP servers and tools (cached, `<1ms`). When many tools are registered, pass `server: "<name>"` or `query: "<keyword>"` to inspect specific tools without hitting payload limits.
 - Call `hub_schema` for a specific `server.tool` before invoking `hub_call`.
 
-## 6. Clean Handoff
+## 6. Compaction Fallback (Zero-Drop FIFO Bridge)
+- If long-conversation context compaction drops `custom_local_mcp__*` tool declarations (`not-found`), route calls seamlessly to the same running `launchd` host-bridge daemon via `client:run_command` (`RequiresNetworkAccess: false`, `WaitMsBeforeAsync: 10000`):
+  - Single-line JSON: `/tmp/gemini-gravity-$(id -u)/ggrav call <tool_name> '{"key":"value"}'`
+  - Multi-line patches (`writer_patch` / `hub_call`): `/tmp/gemini-gravity-$(id -u)/ggrav call writer_patch --stdin << 'EOF'`
+  - For `term_wait` via `client:run_command`, pass `"wait_seconds": 8` so each poll returns synchronously within the 10s command window.
+
+## 7. Clean Handoff
 - Summarize modified files, test/command results, and available `snapshot_id` values concisely without dumping full file contents.

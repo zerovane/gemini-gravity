@@ -2,6 +2,9 @@ package protocol
 
 import "context"
 
+// Version is the canonical release version of gemini-gravity (overrideable via -ldflags -X).
+var Version = "0.1.1"
+
 // Lane separates low-latency read/control operations from potentially slow I/O or waits.
 type Lane string
 

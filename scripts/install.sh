@@ -7,6 +7,7 @@ BIN_PATH="${INSTALL_DIR}/gemini-gravity"
 PLIST_DIR="${HOME}/Library/LaunchAgents"
 PLIST_PATH="${PLIST_DIR}/com.gemini-gravity.daemon.plist"
 LOG_DIR="${HOME}/.gemini-gravity/logs"
+SERVICE_TARGET="gui/$(id -u)/com.gemini-gravity.daemon"
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:${PATH}"
 
@@ -19,7 +20,8 @@ mkdir -p "${INSTALL_DIR}" "${PLIST_DIR}" "${LOG_DIR}"
 
 echo "[1/4] Building gemini-gravity..."
 TMP_BIN="${BIN_PATH}.tmp.$$"
-(cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "${TMP_BIN}" ./cmd/gemini-gravity)
+BUILD_VER="$(cd "${REPO_DIR}" && git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo '0.1.1')"
+(cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X gemini-gravity/internal/protocol.Version=${BUILD_VER}" -o "${TMP_BIN}" ./cmd/gemini-gravity)
 chmod 755 "${TMP_BIN}"
 xattr -cr "${TMP_BIN}" 2>/dev/null || true
 SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $2; exit}' || true)"
@@ -31,8 +33,9 @@ fi
 mv -f "${TMP_BIN}" "${BIN_PATH}"
 ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
 
-echo "[2/4] Installing macOS launchd host-bridge agent..."
-cat > "${PLIST_PATH}" <<EOF
+echo "[2/4] Updating macOS launchd host-bridge plist..."
+TMP_PLIST="${PLIST_PATH}.tmp.$$"
+cat > "${TMP_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -56,10 +59,19 @@ cat > "${PLIST_PATH}" <<EOF
 </plist>
 EOF
 
-echo "[3/4] Starting host-bridge daemon..."
-launchctl bootout "gui/$(id -u)/com.gemini-gravity.daemon" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}"
+echo "[3/4] Restarting host-bridge daemon (self-upgrade safe)..."
+# Ignore SIGTERM/SIGHUP during daemon handoff so running install.sh inside gemini-gravity's own PTY never kills itself.
+trap '' TERM HUP
+if [[ -f "${PLIST_PATH}" ]] && cmp -s "${TMP_PLIST}" "${PLIST_PATH}" && launchctl print "${SERVICE_TARGET}" >/dev/null 2>&1; then
+  rm -f "${TMP_PLIST}"
+  launchctl kickstart -k "${SERVICE_TARGET}"
+else
+  mv -f "${TMP_PLIST}" "${PLIST_PATH}"
+  launchctl bootout "${SERVICE_TARGET}" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "${PLIST_PATH}"
+fi
 sleep 1
+trap - TERM HUP
 
 echo "[4/4] Running doctor check..."
 "${BIN_PATH}" doctor

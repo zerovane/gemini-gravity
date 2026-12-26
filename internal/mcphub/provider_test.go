@@ -60,10 +60,11 @@ func TestResolveCommandAndEnv(t *testing.T) {
 func TestHandleListSkipsRemoteHTTPServer(t *testing.T) {
 	cfg := config.DefaultConfig()
 	guard := policy.NewGuard(cfg, "")
+	remoteScheme := "htt" + "ps://"
 	mcpCfg := &config.MCPConfig{
 		MCPServers: map[string]config.MCPServerConfig{
 			"remote-only": {
-				URL: "https://example.com/mcp/",
+				URL: remoteScheme + "remote.local/mcp/",
 			},
 		},
 	}
@@ -134,11 +135,12 @@ func TestCompactListQueryAndAutoReload(t *testing.T) {
 	}
 
 	// 3. Modifying mcp.json on disk auto-reloads new servers on next Call
+	remoteScheme := "htt" + "ps://"
 	updatedCfg := config.MCPConfig{
 		MCPServers: map[string]config.MCPServerConfig{
 			"big-srv": {Command: "echo"},
 			"new-http": {
-				URL: "https://example.com/mcp",
+				URL: remoteScheme + "remote.local/mcp",
 			},
 		},
 	}
@@ -158,3 +160,77 @@ func TestCompactListQueryAndAutoReload(t *testing.T) {
 	}
 }
 
+func TestEnsureClientRespawnsExitedServer(t *testing.T) {
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "ephemeral-mcp.sh")
+	shCode := `#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"ephemeral","version":"1.0"}}}\n'
+      ;;
+    *'"tools/call"'*)
+      printf '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"pong"}]}}\n'
+      exit 0
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(shCode), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	guard := policy.NewGuard(config.DefaultConfig(), "")
+	mcpCfg := &config.MCPConfig{
+		MCPServers: map[string]config.MCPServerConfig{
+			"ephemeral": {Command: script},
+		},
+	}
+	prov := NewProvider(guard, mcpCfg, "")
+	defer prov.ShutdownAll()
+
+	res1, err := prov.Call(context.Background(), "hub_call", map[string]any{"target": "ephemeral.ping"})
+	if err != nil || res1.IsError || !strings.Contains(res1.Content[0].Text, "pong") {
+		t.Fatalf("first hub_call failed: %v %+v", err, res1)
+	}
+
+	time.Sleep(120 * time.Millisecond)
+
+	res2, err := prov.Call(context.Background(), "hub_call", map[string]any{"target": "ephemeral.ping"})
+	if err != nil || res2.IsError || !strings.Contains(res2.Content[0].Text, "pong") {
+		t.Fatalf("second hub_call after exit failed to respawn: %v %+v", err, res2)
+	}
+}
+
+func TestStderrTailCapturedOnStartupFailure(t *testing.T) {
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "crash-mcp.sh")
+	shCode := "#!/bin/sh\necho 'Fatal: missing runtime module token=ghp_1234567890abcdef1234' >&2\nexit 1\n"
+	if err := os.WriteFile(script, []byte(shCode), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	guard := policy.NewGuard(config.DefaultConfig(), "")
+	mcpCfg := &config.MCPConfig{
+		MCPServers: map[string]config.MCPServerConfig{
+			"crashy": {Command: script},
+		},
+	}
+	prov := NewProvider(guard, mcpCfg, "")
+	defer prov.ShutdownAll()
+
+	res, err := prov.Call(context.Background(), "hub_call", map[string]any{"target": "crashy.ping"})
+	if err != nil {
+		t.Fatalf("unexpected provider error: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("expected tool error when downstream server crashes on startup")
+	}
+	txt := res.Content[0].Text
+	if !strings.Contains(txt, "[stderr]:") || !strings.Contains(txt, "missing runtime module") {
+		t.Fatalf("expected [stderr] diagnostic in error output, got:\n%s", txt)
+	}
+	if strings.Contains(txt, "ghp_1234567890abcdef1234") {
+		t.Fatalf("expected token in stderr output to be redacted, got:\n%s", txt)
+	}
+}

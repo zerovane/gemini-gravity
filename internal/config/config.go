@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,6 +59,7 @@ type Paths struct {
 	MCPConfigFile string
 	RunDir        string
 	SocketPath    string
+	FallbackDir   string
 	SnapshotsDir  string
 	LogsDir       string
 	AuditLogFile  string
@@ -72,12 +74,17 @@ func ResolvePaths() Paths {
 		home, _ := os.UserHomeDir()
 		base = filepath.Join(home, ".gemini-gravity")
 	}
+	fallback := os.Getenv("GEMINI_GRAVITY_FALLBACK_DIR")
+	if fallback == "" {
+		fallback = filepath.Join("/tmp", fmt.Sprintf("gemini-gravity-%d", os.Getuid()))
+	}
 	return Paths{
 		HomeDir:       base,
 		ConfigFile:    filepath.Join(base, "config.json"),
 		MCPConfigFile: filepath.Join(base, "mcp.json"),
 		RunDir:        filepath.Join(base, "run"),
 		SocketPath:    filepath.Join(base, "run", "bridge.sock"),
+		FallbackDir:   fallback,
 		SnapshotsDir:  filepath.Join(base, "snapshots"),
 		LogsDir:       filepath.Join(base, "logs"),
 		AuditLogFile:  filepath.Join(base, "logs", "audit.jsonl"),

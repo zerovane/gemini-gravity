@@ -763,35 +763,35 @@ func buildSimpleDiff(path, oldText, newText string) string {
 	newLines := strings.Split(newText, "\n")
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("--- a/%s\n+++ b/%s\n", filepath.Base(path), filepath.Base(path)))
-	maxLen := len(oldLines)
-	if len(newLines) > maxLen {
-		maxLen = len(newLines)
-	}
-	changes := 0
-	for i := 0; i < maxLen && changes < 80; i++ {
-		var ol, nl string
-		hasO := i < len(oldLines)
-		hasN := i < len(newLines)
-		if hasO {
-			ol = oldLines[i]
-		}
-		if hasN {
-			nl = newLines[i]
-		}
-		if hasO && hasN && ol == nl {
-			continue
-		}
-		if hasO {
-			sb.WriteString(fmt.Sprintf("-%d: %s\n", i+1, ol))
-			changes++
-		}
-		if hasN {
-			sb.WriteString(fmt.Sprintf("+%d: %s\n", i+1, nl))
-			changes++
-		}
-	}
-	if changes == 0 {
+	if oldText == newText {
 		sb.WriteString("(no content changes)\n")
+		return sb.String()
+	}
+
+	prefix := 0
+	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	oldEnd := len(oldLines)
+	newEnd := len(newLines)
+	for oldEnd > prefix && newEnd > prefix && oldLines[oldEnd-1] == newLines[newEnd-1] {
+		oldEnd--
+		newEnd--
+	}
+
+	changes := 0
+	const maxDiffLines = 80
+	for i := prefix; i < oldEnd && changes < maxDiffLines; i++ {
+		sb.WriteString(fmt.Sprintf("-%d: %s\n", i+1, oldLines[i]))
+		changes++
+	}
+	for i := prefix; i < newEnd && changes < maxDiffLines; i++ {
+		sb.WriteString(fmt.Sprintf("+%d: %s\n", i+1, newLines[i]))
+		changes++
+	}
+	totalChanged := (oldEnd - prefix) + (newEnd - prefix)
+	if totalChanged > changes {
+		sb.WriteString(fmt.Sprintf("... [%d more changed lines omitted]\n", totalChanged-changes))
 	}
 	return sb.String()
 }

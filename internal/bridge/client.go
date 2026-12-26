@@ -10,12 +10,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/protocol"
 )
 
-// Client maintains a persistent multiplexed Unix Socket connection to host-bridge.
+// Client maintains a persistent multiplexed Unix Socket connection to host-bridge,
+// falling back transparently to the UID-scoped /tmp FIFO channel inside restricted sandboxes.
 type Client struct {
-	sockPath string
+	sockPath    string
+	fallbackDir string
 
 	connMu  sync.Mutex
 	conn    net.Conn
@@ -28,8 +31,17 @@ type Client struct {
 
 func NewClient(sockPath string) *Client {
 	return &Client{
-		sockPath: sockPath,
-		pending:  make(map[string]chan protocol.RPCResponse),
+		sockPath:    sockPath,
+		fallbackDir: config.ResolvePaths().FallbackDir,
+		pending:     make(map[string]chan protocol.RPCResponse),
+	}
+}
+
+func NewClientWithFallback(sockPath, fallbackDir string) *Client {
+	return &Client{
+		sockPath:    sockPath,
+		fallbackDir: fallbackDir,
+		pending:     make(map[string]chan protocol.RPCResponse),
 	}
 }
 
@@ -91,8 +103,54 @@ func (c *Client) readLoop(conn net.Conn) {
 	c.pendMu.Unlock()
 }
 
+func (c *Client) writeFrame(frame []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		return fmt.Errorf("connection closed")
+	}
+	_, err := conn.Write(frame)
+	if err != nil && c.sockPath != "" {
+		// Daemon may have restarted; drop stale socket and redial once transparently.
+		c.connMu.Lock()
+		if c.conn == conn {
+			_ = c.conn.Close()
+			c.conn = nil
+		}
+		c.connMu.Unlock()
+		if dialErr := c.ensureConn(); dialErr == nil {
+			c.connMu.Lock()
+			retryConn := c.conn
+			c.connMu.Unlock()
+			if retryConn != nil {
+				_, err = retryConn.Write(frame)
+			}
+		}
+	}
+	return err
+}
+
 func (c *Client) Call(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
 	if err := c.ensureConn(); err != nil {
+		if c.fallbackDir != "" {
+			id := fmt.Sprintf("r_%d", c.seq.Add(1))
+			resp, fifoErr := callViaFIFO(ctx, c.fallbackDir, protocol.RPCRequest{
+				ID:     id,
+				Method: method,
+				Params: params,
+			})
+			if fifoErr == nil {
+				if resp.Error != "" {
+					return nil, fmt.Errorf("%s", resp.Error)
+				}
+				raw, _ := json.Marshal(resp.Result)
+				return raw, nil
+			}
+		}
 		return nil, err
 	}
 	id := fmt.Sprintf("r_%d", c.seq.Add(1))
@@ -107,19 +165,7 @@ func (c *Client) Call(ctx context.Context, method string, params map[string]any)
 		Params: params,
 	})
 
-	c.writeMu.Lock()
-	c.connMu.Lock()
-	conn := c.conn
-	c.connMu.Unlock()
-	var writeErr error
-	if conn == nil {
-		writeErr = fmt.Errorf("connection closed")
-	} else {
-		_, writeErr = conn.Write(append(reqBytes, '\n'))
-	}
-	c.writeMu.Unlock()
-
-	if writeErr != nil {
+	if writeErr := c.writeFrame(append(reqBytes, '\n')); writeErr != nil {
 		c.pendMu.Lock()
 		delete(c.pending, id)
 		c.pendMu.Unlock()

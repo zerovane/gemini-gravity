@@ -30,6 +30,9 @@ type Router struct {
 	hubProv   *mcphub.Provider
 	startedAt time.Time
 
+	cfgMu      sync.Mutex
+	cfgModTime time.Time
+
 	mu        sync.RWMutex
 	specs     []protocol.ToolSpec
 	providers map[string]protocol.ToolProvider
@@ -60,10 +63,43 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 		fastSem:   make(chan struct{}, 16),
 		slowSem:   make(chan struct{}, 8),
 	}
+	if info, err := os.Stat(paths.ConfigFile); err == nil {
+		r.cfgModTime = info.ModTime()
+	}
 	r.RegisterProvider(fsProv)
 	r.RegisterProvider(ptyProv)
 	r.RegisterProvider(hubProv)
 	return r
+}
+
+func (r *Router) maybeAutoReloadConfig() {
+	if r.paths.ConfigFile == "" {
+		return
+	}
+	info, err := os.Stat(r.paths.ConfigFile)
+	if err != nil {
+		return
+	}
+	r.cfgMu.Lock()
+	unchanged := info.ModTime().Equal(r.cfgModTime)
+	r.cfgMu.Unlock()
+	if unchanged {
+		return
+	}
+	data, err := os.ReadFile(r.paths.ConfigFile)
+	if err != nil {
+		return
+	}
+	cfg := config.DefaultConfig()
+	if err := json.Unmarshal(data, cfg); err != nil {
+		return
+	}
+	r.cfgMu.Lock()
+	if !info.ModTime().Equal(r.cfgModTime) {
+		r.cfgModTime = info.ModTime()
+		r.guard.UpdateConfig(cfg)
+	}
+	r.cfgMu.Unlock()
 }
 
 func (r *Router) RegisterProvider(p protocol.ToolProvider) {
@@ -90,6 +126,7 @@ func (r *Router) ListTools() []protocol.ToolSpec {
 
 func (r *Router) CallTool(parentCtx context.Context, name string, args map[string]any) *protocol.ToolResult {
 	start := time.Now()
+	r.maybeAutoReloadConfig()
 
 	r.mu.RLock()
 	prov, ok := r.providers[name]
@@ -172,17 +209,25 @@ func (r *Router) Reload() error {
 	if err != nil {
 		return err
 	}
+	r.cfgMu.Lock()
+	if info, statErr := os.Stat(r.paths.ConfigFile); statErr == nil {
+		r.cfgModTime = info.ModTime()
+	}
+	r.cfgMu.Unlock()
 	r.guard.UpdateConfig(cfg)
 	r.hubProv.Reload(mcpCfg)
 	return nil
 }
 
 func (r *Router) Status() map[string]any {
+	r.maybeAutoReloadConfig()
 	return map[string]any{
 		"status":              "running",
+		"version":             protocol.Version,
 		"pid":                 os.Getpid(),
 		"uptime_sec":          int64(time.Since(r.startedAt).Seconds()),
 		"socket":              r.paths.SocketPath,
+		"fallback_dir":        r.paths.FallbackDir,
 		"tools_count":         len(r.ListTools()),
 		"active_pty_sessions": r.ptyProv.ActiveSessionCount(),
 		"mcp_hub":             r.hubProv.StatusSummary(),
@@ -195,11 +240,12 @@ func (r *Router) Shutdown() {
 	r.hubProv.ShutdownAll()
 }
 
-// Daemon serves the Router over a 0600 Unix Domain Socket with per-connection multiplexing.
+// Daemon serves the Router over a 0600 Unix Domain Socket plus an optional /tmp FIFO fallback bridge.
 type Daemon struct {
-	router   *Router
-	sockPath string
-	ln       net.Listener
+	router      *Router
+	sockPath    string
+	fallbackDir string
+	ln          net.Listener
 }
 
 func NewDaemon(router *Router, sockPath string) *Daemon {
@@ -207,6 +253,10 @@ func NewDaemon(router *Router, sockPath string) *Daemon {
 		router:   router,
 		sockPath: sockPath,
 	}
+}
+
+func (d *Daemon) SetFallbackDir(dir string) {
+	d.fallbackDir = dir
 }
 
 func (d *Daemon) Serve(ctx context.Context) error {
@@ -223,6 +273,11 @@ func (d *Daemon) Serve(ctx context.Context) error {
 		return err
 	}
 	defer os.Remove(d.sockPath)
+	if d.fallbackDir != "" {
+		go func() {
+			_ = d.ServeFIFO(ctx)
+		}()
+	}
 	return d.ServeListener(ctx, ln)
 }
 

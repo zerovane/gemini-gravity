@@ -24,6 +24,7 @@ func setupTestEnv(t *testing.T) (config.Paths, string, *bridge.Router) {
 		t.Fatal(err)
 	}
 	t.Setenv("GEMINI_GRAVITY_HOME", filepath.Join(tmpHome, ".gemini-gravity"))
+	t.Setenv("GEMINI_GRAVITY_FALLBACK_DIR", filepath.Join(tmpHome, "fallback"))
 	paths := config.ResolvePaths()
 	if err := paths.EnsureDirs(); err != nil {
 		t.Fatal(err)
@@ -270,3 +271,81 @@ func TestMultiHunkWriterPatchAndRevert(t *testing.T) {
 	}
 }
 
+func TestFIFOFallbackTransportAndSymlinkGuard(t *testing.T) {
+	paths, workspace, router := setupTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 1. Symlink directory must be rejected by EnsureSecureFallbackDir.
+	symTarget := filepath.Join(t.TempDir(), "real")
+	_ = os.MkdirAll(symTarget, 0o700)
+	symLink := filepath.Join(t.TempDir(), "symlink-fallback")
+	if err := os.Symlink(symTarget, symLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.EnsureSecureFallbackDir(symLink); err == nil {
+		t.Fatal("expected symlink fallback dir to be rejected")
+	}
+
+	// 2. Start FIFO fallback server and connect with an unreachable Unix socket path.
+	blockedSock := filepath.Join(paths.HomeDir, "unreachable", "blocked.sock")
+	daemon := bridge.NewDaemon(router, blockedSock)
+	daemon.SetFallbackDir(paths.FallbackDir)
+	go func() {
+		_ = daemon.ServeFIFO(ctx)
+	}()
+
+	wakeFIFO := filepath.Join(paths.FallbackDir, "wake.fifo")
+	for i := 0; i < 40; i++ {
+		if _, err := os.Lstat(wakeFIFO); err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	client := bridge.NewClientWithFallback(blockedSock, paths.FallbackDir)
+	defer client.Close()
+
+	specs, err := client.ListTools(ctx)
+	if err != nil || len(specs) != 12 {
+		t.Fatalf("FIFO ListTools failed: err=%v count=%d", err, len(specs))
+	}
+
+	res, err := client.CallTool(ctx, "term_run", map[string]any{
+		"command": "echo fifo_ok",
+		"cwd":     workspace,
+	})
+	if err != nil || res.IsError || !strings.Contains(res.Content[0].Text, "fifo_ok") {
+		t.Fatalf("FIFO CallTool term_run failed: err=%v res=%+v", err, res)
+	}
+}
+
+func TestConfigAutoReload(t *testing.T) {
+	paths, workspace, router := setupTestEnv(t)
+	ctx := context.Background()
+
+	extraRoot := filepath.Join(t.TempDir(), "extra-workspace")
+	if err := os.MkdirAll(extraRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Initially blocked because extraRoot is not in AllowedRoots.
+	denied := router.CallTool(ctx, "fs_tree", map[string]any{"path": extraRoot})
+	if !denied.IsError {
+		t.Fatal("expected extraRoot to be denied before config.json update")
+	}
+
+	// Update config.json on disk without calling router.Reload().
+	cfg := config.DefaultConfig()
+	cfg.AllowedRoots = []string{workspace, extraRoot}
+	if err := config.SaveConfig(paths.ConfigFile, cfg); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(paths.ConfigFile, future, future)
+
+	allowed := router.CallTool(ctx, "fs_tree", map[string]any{"path": extraRoot})
+	if allowed.IsError {
+		t.Fatalf("expected config.json auto-reload to allow extraRoot, got: %s", allowed.Content[0].Text)
+	}
+}

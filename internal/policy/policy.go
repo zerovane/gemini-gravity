@@ -14,13 +14,19 @@ import (
 	"gemini-gravity/internal/config"
 )
 
-var secretRedactors = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9\-._~+/]+=*`),
-	regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password|passwd|auth)\s*[:=]\s*["']?)([^\s"',;]+)`),
-	regexp.MustCompile(`\bsk-[A-Za-z0-9]{16,}\b`),
-	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}\b`),
-	regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{20,}\b`),
-}
+const defaultMaxAuditLogBytes int64 = 10 * 1024 * 1024 // 10 MiB per rotated audit file
+
+var (
+	reBearerSecret    = regexp.MustCompile(`(?i)(bearer\s+)[a-z0-9\-._~+/]+=*`)
+	reKeyValueSecret  = regexp.MustCompile(`(?i)((?:api[_-]?key|token|secret|password|passwd|auth)\s*[:=]\s*["']?)([^\s"',;]+)`)
+	reURLBasicAuth    = regexp.MustCompile(`(https?://[^/\s:@]+:)([^/\s@]+)(@)`)
+	reStandaloneToken = []*regexp.Regexp{
+		regexp.MustCompile(`\bsk-[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{16,}\b`),
+		regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`),
+		regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{20,}\b`),
+	}
+)
 
 // Guard enforces workspace roots, sensitive path blocking, command denylist, and sanitized auditing.
 type Guard struct {
@@ -119,8 +125,12 @@ func (g *Guard) CheckCommand(cmd string) error {
 	return nil
 }
 
-// Audit writes a sanitized JSONL entry to the audit log.
+// Audit writes a sanitized JSONL entry to the audit log with size-capped single-backup rotation.
 func (g *Guard) Audit(tool string, args map[string]any, status string, latencyMS int64, errMsg string) {
+	g.auditWithLimit(tool, args, status, latencyMS, errMsg, defaultMaxAuditLogBytes)
+}
+
+func (g *Guard) auditWithLimit(tool string, args map[string]any, status string, latencyMS int64, errMsg string, maxBytes int64) {
 	if g.auditFile == "" {
 		return
 	}
@@ -141,6 +151,11 @@ func (g *Guard) Audit(tool string, args map[string]any, status string, latencyMS
 	}
 	g.auditMu.Lock()
 	defer g.auditMu.Unlock()
+	if maxBytes > 0 {
+		if fi, statErr := os.Stat(g.auditFile); statErr == nil && fi.Size()+int64(len(line))+1 > maxBytes {
+			_ = os.Rename(g.auditFile, g.auditFile+".1")
+		}
+	}
 	f, err := os.OpenFile(g.auditFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
@@ -149,18 +164,13 @@ func (g *Guard) Audit(tool string, args map[string]any, status string, latencyMS
 	_, _ = f.Write(append(line, '\n'))
 }
 
-// SanitizeText masks common secrets/tokens before logging.
+// SanitizeText masks common secrets/tokens before logging or diagnostic display.
 func SanitizeText(s string) string {
-	out := s
-	for i, re := range secretRedactors {
-		switch i {
-		case 0:
-			out = re.ReplaceAllString(out, "${1}[REDACTED]")
-		case 1:
-			out = re.ReplaceAllString(out, "${1}[REDACTED]")
-		default:
-			out = re.ReplaceAllString(out, "[REDACTED]")
-		}
+	out := reBearerSecret.ReplaceAllString(s, "${1}[REDACTED]")
+	out = reKeyValueSecret.ReplaceAllString(out, "${1}[REDACTED]")
+	out = reURLBasicAuth.ReplaceAllString(out, "${1}[REDACTED]${3}")
+	for _, re := range reStandaloneToken {
+		out = re.ReplaceAllString(out, "[REDACTED]")
 	}
 	return out
 }

@@ -12,9 +12,13 @@ import (
 )
 
 const (
-	ServerName    = "gemini-gravity"
-	ServerVersion = "0.1.0"
+	ServerName = "gemini-gravity"
 )
+
+// ServerVersion returns the active build version of gemini-gravity.
+func ServerVersion() string {
+	return protocol.Version
+}
 
 // Backend abstracts either the multiplexed Unix Socket bridge client or an in-process Router.
 type Backend interface {
@@ -105,7 +109,7 @@ func (s *StdioServer) handleRequest(ctx context.Context, req rpcIncoming) {
 				},
 				"serverInfo": map[string]any{
 					"name":    ServerName,
-					"version": ServerVersion,
+					"version": protocol.Version,
 				},
 			},
 		})
