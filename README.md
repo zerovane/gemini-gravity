@@ -158,6 +158,10 @@ ggrav uninstall                                # Remove daemon & binaries (add -
 - **Hardened `/tmp` Fallback Directory**: `/tmp/gemini-gravity-<uid>` enforces `Lstat` non-symlink checks, strict current-UID ownership, and `0700` permissions (the `tmux` security model).
 - **Redacted, Size-Bounded Audit Log**: Tool calls are logged to `~/.gemini-gravity/logs/audit.jsonl` with automatic 10 MiB rotation and regex masking for Bearer tokens, API keys, GitHub PATs (`ghp_*`, `github_pat_*`), and URL basic-auth credentials.
 
+## Community & Acknowledgments
+
+Thanks to the [LINUX DO](https://linux.do/) community for feedback, discussions, and open-source support.
+
 ## License & Disclaimer
 
 Released under the [MIT License](./LICENSE).

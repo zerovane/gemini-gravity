@@ -154,6 +154,10 @@ ggrav uninstall                                # 卸载守护进程与二进制�
 - **`/tmp` 副通道防劫持加固**：`/tmp/gemini-gravity-<uid>` 强制执行 `Lstat` 非软链校验、当前 `UID` 归属核验与 `0700` 权限锁死（对齐 `tmux` 安全模型），每 30 秒自动巡检自愈。
 - **自动轮转脱敏审计**：所有调用记录至 `~/.gemini-gravity/logs/audit.jsonl`（满 `10 MiB` 自动单备份轮转），自动掩码 Bearer Token、API Key、GitHub PAT（`ghp_*` / `github_pat_*`）及 URL Basic Auth 密码。
 
+## 社区与致谢
+
+感谢 [LINUX DO](https://linux.do/) 社区佬友的交流反馈与开源支持。
+
 ## 开源协议与免责声明
 
 本项目基于 [MIT License](./LICENSE) 开源。
