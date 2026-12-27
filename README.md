@@ -1,6 +1,6 @@
 # gemini-gravity
 
-**English** · [简体中文](./README.zh-CN.md) · [Latest Release](../../releases/latest) · [CI Runs](../../actions) · [MIT License](./LICENSE)
+**English** · [简体中文](./README.zh-CN.md) · [Website](https://zerovane.github.io/gemini-gravity/) · [Latest Release](../../releases/latest) · [CI Runs](../../actions) · [MIT License](./LICENSE)
 
 > **Give Gemini for macOS real local gravity** — hash-verified atomic file patching, persistent PTY sessions past the 25-second timeout, a `<1ms` local `stdio` & remote HTTP/SSE MCP hub, and a compaction-proof dual bridge in one **~7 MB zero-dependency Go binary**.
 

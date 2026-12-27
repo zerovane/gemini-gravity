@@ -1,6 +1,6 @@
 # gemini-gravity
 
-[English](./README.md) · **简体中文** · [下载最新版 Release](../../releases/latest) · [CI 状态](../../actions) · [MIT License](./LICENSE)
+[English](./README.md) · **简体中文** · [在线主页](https://zerovane.github.io/gemini-gravity/) · [下载最新版 Release](../../releases/latest) · [CI 状态](../../actions) · [MIT License](./LICENSE)
 
 > **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集哈希校验原子补丁、突破 25 秒超时的持久化 PTY 终端池、`<1ms` 本地与远程 HTTP/SSE MCP 聚合总机与长对话防掉线双通道于一体的 **~7 MB 零依赖 Go 单文件引擎**。
 
