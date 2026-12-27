@@ -71,7 +71,7 @@ func main() {
 	flag.Parse()
 
 	if *transport != "stdio" {
-		fmt.Fprintf(os.Stderr, "unsupported transport %q (Phase 1 supports stdio)\n", *transport)
+		fmt.Fprintf(os.Stderr, "unsupported MCP server transport %q (expected stdio)\n", *transport)
 		os.Exit(2)
 	}
 
@@ -284,19 +284,25 @@ func runControl(method string) {
 
 func runDoctor() {
 	paths := config.ResolvePaths()
-	cfg, cfgErr := config.LoadOrInitConfig(paths)
-	mcpCfg, mcpErr := config.LoadOrInitMCPConfig(paths)
+	envHome, _ := os.UserHomeDir()
+	sandboxed := config.IsSandboxedHome(envHome)
+
+	cfg, cfgErr := config.ReadConfigReadOnly(paths)
+	mcpCfg, mcpErr := config.ReadMCPConfigReadOnly(paths)
 
 	_, wakeErr := os.Lstat(filepath.Join(paths.FallbackDir, "wake.fifo"))
 	report := map[string]any{
-		"version":         protocol.Version,
-		"home_dir":        paths.HomeDir,
-		"socket_path":     paths.SocketPath,
-		"fallback_dir":    paths.FallbackDir,
-		"fallback_ready":  wakeErr == nil,
-		"config_ok":       cfgErr == nil,
-		"mcp_config_ok":   mcpErr == nil,
-		"daemon_running":  false,
+		"version":        protocol.Version,
+		"home_dir":       paths.HomeDir,
+		"socket_path":    paths.SocketPath,
+		"fallback_dir":   paths.FallbackDir,
+		"fallback_ready": wakeErr == nil,
+		"config_ok":      cfgErr == nil,
+		"mcp_config_ok":  mcpErr == nil,
+		"daemon_running": false,
+	}
+	if sandboxed {
+		report["sandboxed_client"] = true
 	}
 	if cfg != nil {
 		report["allowed_roots"] = cfg.AllowedRoots
@@ -314,6 +320,20 @@ func runDoctor() {
 		_ = json.Unmarshal(raw, &st)
 		report["daemon_running"] = true
 		report["daemon_status"] = st
+		if cfg == nil {
+			if roots, ok := st["allowed_roots"]; ok {
+				report["allowed_roots"] = roots
+				report["config_ok"] = true
+			}
+		}
+		if mcpCfg == nil {
+			if hub, ok := st["mcp_hub"].(map[string]any); ok {
+				if cnt, hasCnt := hub["configured_servers"]; hasCnt {
+					report["downstream_mcps"] = cnt
+					report["mcp_config_ok"] = true
+				}
+			}
+		}
 	}
 
 	b, _ := json.MarshalIndent(report, "", "  ")
@@ -322,7 +342,7 @@ func runDoctor() {
 
 func runUninstall(purge bool) {
 	paths := config.ResolvePaths()
-	home, _ := os.UserHomeDir()
+	home := config.RealUserHomeDir()
 	plistPath := filepath.Join(home, "Library", "LaunchAgents", "com.gemini-gravity.daemon.plist")
 	binPath := filepath.Join(home, ".local", "bin", "gemini-gravity")
 	shortBin := filepath.Join(home, ".local", "bin", "ggrav")

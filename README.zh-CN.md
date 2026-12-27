@@ -2,7 +2,7 @@
 
 [English](./README.md) · **简体中文** · [下载最新版 Release](../../releases/latest) · [CI 状态](../../actions) · [MIT License](./LICENSE)
 
-> **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集哈希校验原子补丁、突破 25 秒超时的持久化 PTY 终端池、`<1ms` 本地 MCP 聚合总机与长对话防掉线双通道于一体的 **~3.8 MB 零依赖 Go 单文件引擎**。
+> **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集哈希校验原子补丁、突破 25 秒超时的持久化 PTY 终端池、`<1ms` 本地与远程 HTTP/SSE MCP 聚合总机与长对话防掉线双通道于一体的 **~7 MB 零依赖 Go 单文件引擎**。
 
 **Gemini for macOS** 原生开放了本地 `stdio` MCP 通道，但真正拿它写代码、跑构建、调本地工具链时，很快就会撞上五堵墙：**App 沙盒权限报错（`Operation not permitted` / `status 126`）**、**约 25 秒单次调用硬超时掐断编译测试**、**超长对话触发上下文压缩后自定义 MCP 直接掉线**、**挂载多个 Node/Python MCP 冷启动慢且常驻吃内存**，以及**整文件盲写容易改坏代码**。
 
@@ -37,13 +37,13 @@ cd gemini-gravity
 | **macOS 沙盒受限（`status 126`）** | 子进程继承客户端沙盒限制，读写项目或调本地 CLI 频繁报权限错误 | 沙盒内极薄 `stdio` 转发器桥接沙盒外 `launchd` 守护进程；自动使用本机开发证书签名固定标识符，目录授权一次后升级重编译不再反复弹窗 |
 | **~25 秒硬超时断连** | `go test`、前端打包或大仓库 `git` 超过 25 秒直接报错中断 | 快慢车道隔离调度；超过 10 秒自动转后台常驻 PTY，`term_wait` 分段拉取（18s 上限），静默卡住时自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
 | **长对话压缩后 MCP 掉线** | 会话变长触发自动压缩后，自定义 MCP 工具消失，只能被迫重开窗口 | 守护进程同步维护 `/tmp/gemini-gravity-<uid>`（`0700`）内核命名管道副通道，Skill 零弹窗自动接管，原地续接跑了一半的终端会话与 MCP Hub |
-| **多本地 MCP 臃肿且难排错** | 挂 7–8 个 Node/Python MCP 冷启动慢、Schema 撑爆上下文，崩了只报 `EOF` | 直接软链复用你现有的 `~/.claude.json`：200+ 工具磁盘缓存 `<1ms` 检索、首次调用懒启动、空闲按 `-PGID` 整组回收，失败自动附带脱敏 4KB `stderr` 报错 |
+| **本地与远程 MCP 割裂且臃肿** | 挂多个 Node/Python MCP 冷启动慢，且原生不支持远程 HTTP/SSE 网址型 MCP | 直接软链复用 `~/.claude.json`：300+ 本地 `stdio` 与远程 HTTP/SSE 工具 `<1ms` 缓存检索，自动跟随 Mac 系统代理并继承终端环境变量，空闲自动回收 |
 | **改代码安全与回滚** | 整文件盲写易丢代码；挂载「关联文件夹」每轮底部都会弹 24 小时备份灰条 | 无需挂载关联文件夹：`fs_read` 返回 12 位 `file_hash`，`writer_patch` 支持单块/多块（`edits_json`）原子写入并生成快照，`writer_revert` 一键无损回滚 |
 | **终端刷屏撑爆 Token** | ANSI 颜色码、`\r` 进度条与 Python 输出缓冲导致日志乱码或迟迟不吐字 | 2 MB 环形缓冲自动清洗控制码与进度条，默认注入 `PYTHONUNBUFFERED=1` 实时流式输出，全工具强制 16 KB 回包预算封顶 |
 
 ## 三个立竿见影的高频场景
 
-### 1. 5 秒零成本复用 Claude Code / Cursor 现有全部本地 MCP
+### 1. 5 秒零成本复用 Claude Code / Cursor 现有全部本地与远程 MCP
 
 如果你本机已经配好了 `~/.claude.json`（或其他兼容 `mcpServers` 的配置文件），一行软链即可全部接管：
 
@@ -53,7 +53,8 @@ ggrav call hub_list '{"refresh":true}'
 ```
 
 - **`<1ms` 零冷启动检索**：工具清单缓存于本地磁盘，即便聚合了 **8 个服务、270+ 个工具**，`hub_list` 也会自动折叠为紧凑摘要并支持 `query` 关键词秒搜，不消耗成千上万的 Schema Token。
-- **全自动进程生命周期**：用到哪个服务才懒启动哪个；下游进程意外退出下次调用自动重拉起；空闲超时（默认 10 分钟）按 `-PGID` 整组清理，绝不留僵尸进程。
+- **本地与云端远程协议通吃**：同时支持本地 `stdio`、新版 Streamable HTTP（如 GitHub 官方远程 MCP）与传统 SSE 协议，自动识别协议、跟随 Mac 系统代理（`scutil --proxy`）、在 `launchd` 下自动继承终端环境变量并支持会话过期自愈。
+- **全自动连接与进程生命周期**：用到哪个服务才按需连接；下游进程意外退出自动重拉起；空闲超时（默认 10 分钟）按 `-PGID` 整组清理或释放远端会话，绝不留僵尸进程。
 
 ### 2. 长编译、常驻开发服与网络卡死一眼看穿
 
@@ -73,7 +74,7 @@ session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
 
 ### 3. Hash 强校验多块原子补丁 + 秒级快照回滚
 
-彻底告别「改一处坏三处」：每次修改强制核对 `fs_read` 返回的 12 位 `file_hash`，通过 `临时文件 -> fsync -> 保留原权限 -> 原子 rename` 落盘，支持 `edits_json` 单次修改同一文件多处不相邻代码，并随时用 `snapshot_id` 一键回滚。
+彻底告别「改一处坏三处」：每次修改强制核对 `fs_read` 返回的 12 位 `file_hash`，通过 `临时文件 -> fsync -> 保留原权限 -> 原子 rename` 落盘，支持 `edits_json` 单次修改多处不相邻代码并输出局部精准 Diff；不传 ID 调用 `writer_revert` 即可查看历史快照并随时一键回滚。
 
 ## 架构概览
 
@@ -86,12 +87,12 @@ flowchart TB
     D --> P["安全策略与审计层 (软链解析白名单 / 高危命令拦截 / 10 MiB 自动轮转脱敏 audit.jsonl)"]
     P --> FS["代码探索与原子写入引擎 (tree / rg / read / Hash 校验补丁 / 快照回滚)"]
     P --> PTY["持久化 PTY 终端池 (2MB 环形缓冲 / PYTHONUNBUFFERED=1 / 静默子进程快照)"]
-    P --> HUB["下游本地 MCP 聚合中心 (mcp.json / <1ms 缓存 / 脱敏 stderr 诊断 / 空闲 -PGID 回收)"]
+    P --> HUB["本地 stdio 与远程 HTTP/SSE MCP 聚合中心 (mcp.json / <1ms 缓存 / 系统代理穿透 / 空闲回收)"]
 ```
 
 ### Apple Silicon 实测资源开销
 
-- **编译体积**：`~3.8 MB` 纯静态 Go 二进制（`CGO_ENABLED=0`，零外部依赖）
+- **编译体积**：`~7 MB` 纯静态 Go 二进制（`CGO_ENABLED=0`，零外部依赖，内建完整 TLS/HTTP2 与 PTY 引擎）
 - **`stdio` 转发器冷启动**：`< 10 ms`
 - **快车道工具（`fs_tree` / `fs_read` / `hub_list`）**：`P99 < 20 ms`
 - **原子补丁 + 快照（`writer_patch`）**：`P99 < 30 ms`
@@ -104,17 +105,17 @@ flowchart TB
 | 工具名 | 车道 | 权限提示 | 功能说明 |
 | :--- | :--- | :--- | :--- |
 | `fs_tree` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（含 5 秒缓存） |
-| `fs_search` | Slow | 只读 | 基于 `ripgrep`（无 `rg` 时自动降级纯 Go 原生搜索）的高速代码检索 |
-| `fs_read` | Fast | 只读 | 按行号范围分页读取文件，返回带行号文本与 12 位 `file_hash` |
-| `git_status_diff` | Fast | 只读 | 查看工作区 `git status --short` 及未暂存 / `--cached` 精简 Diff |
-| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块（`edits_json`）原子补丁并生成快照 |
-| `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损恢复文件内容或撤回新建文件 |
-| `term_run` | Slow | 执行 | 在 macOS PTY 中执行命令（默认 `PYTHONUNBUFFERED=1`）；超 10 秒自动转常驻后台会话 |
+| `fs_search` | Slow | 只读 | 高速代码检索（支持 `context_lines` 上下文、智能大小写、隐藏工程目录与字面量自动降级） |
+| `fs_read` | Fast | 只读 | 按行号范围分页读取文件，返回 `file_hash`（内置 10 MiB 大文件与二进制防乱码拦截） |
+| `git_status_diff` | Fast | 只读 | 查看 `git status --short` 及全局统计（`stat_only`）、单文件（`target`）或 `--cached` Diff |
+| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块原子补丁（局部 Diff、CRLF 自适应、快照） |
+| `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损回滚；省略 `snapshot_id` 时列出最近历史快照 |
+| `term_run` | Slow | 执行 | 在 `120x40` macOS PTY 中执行命令（默认 `PYTHONUNBUFFERED=1`、`PAGER=cat`）；超 10 秒转后台 |
 | `term_wait` | Slow | 只读 | 按 `cursor` 增量拉取终端输出（上限 18 秒；静默超时自动附带活跃子进程诊断快照） |
 | `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（按 `-PGID` 整组清理不留孤儿进程） |
-| `hub_list` | Fast | 只读 | `<1ms` 列出或按 `query` 搜索 `mcp.json` 中缓存的下游本地 MCP 工具 |
+| `hub_list` | Fast | 只读 | `<1ms` 列出或按 `query` 搜索 `mcp.json` 中缓存的本地 `stdio` 与远程 HTTP/SSE 工具 |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
-| `hub_call` | Slow | 执行 | 调用下游本地 `stdio` MCP 工具（懒启动、崩溃自愈、脱敏 `stderr` 诊断、空闲回收） |
+| `hub_call` | Slow | 执行 | 调用下游本地 `stdio` 或远程 HTTP/SSE 工具（懒连接、会话过期自愈、系统代理与脱敏诊断） |
 
 ## 免重启热加载配置与 CLI
 

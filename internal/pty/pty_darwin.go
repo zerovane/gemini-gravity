@@ -13,7 +13,17 @@ const (
 	tiocPTYGrant = 0x20007454 // TIOCPTYGRANT on macOS
 	tiocPTYUnlk  = 0x20007452 // TIOCPTYUNLK on macOS
 	tiocPTYGName = 0x40807453 // TIOCPTYGNAME on macOS
+
+	defaultPTYRows = 40
+	defaultPTYCols = 120
 )
+
+type ptyWinsize struct {
+	Row    uint16
+	Col    uint16
+	Xpixel uint16
+	Ypixel uint16
+}
 
 // openPTY allocates a macOS pseudo-terminal pair (master, slave) using pure stdlib syscalls.
 func openPTY() (*os.File, *os.File, error) {
@@ -43,6 +53,8 @@ func openPTY() (*os.File, *os.File, error) {
 		_ = master.Close()
 		return nil, nil, fmt.Errorf("open slave %s: %w", slaveName, err)
 	}
+	ws := ptyWinsize{Row: defaultPTYRows, Col: defaultPTYCols}
+	_ = ioctlPtr(uintptr(slaveFD), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws)))
 	slave := os.NewFile(uintptr(slaveFD), slaveName)
 	return master, slave, nil
 }

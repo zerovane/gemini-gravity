@@ -18,7 +18,7 @@ func TestPythonUnbufferedAndSilentWaitDiagnostics(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.AllowedRoots = []string{tmp}
 	guard := policy.NewGuard(cfg, "")
-	prov := NewProvider(guard, logsDir, nil)
+	prov := NewProvider(guard, logsDir)
 	defer prov.ShutdownAll()
 
 	ctx := context.Background()
@@ -108,11 +108,35 @@ func TestPruneOrphanLogs(t *testing.T) {
 		}
 	}
 	guard := policy.NewGuard(config.DefaultConfig(), "")
-	prov := NewProvider(guard, logsDir, nil)
+	prov := NewProvider(guard, logsDir)
 	defer prov.ShutdownAll()
 
 	removed := prov.PruneOrphanLogs(24*time.Hour, 2)
 	if removed != 3 {
 		t.Fatalf("expected 3 excess orphan logs pruned, got %d", removed)
+	}
+}
+
+func TestPTYDefaultWindowSizeAndPagerEnv(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.AllowedRoots = []string{tmp}
+	guard := policy.NewGuard(cfg, "")
+	prov := NewProvider(guard, filepath.Join(tmp, "logs"))
+	defer prov.ShutdownAll()
+
+	res, err := prov.Call(context.Background(), "term_run", map[string]any{
+		"command": "printf 'PAGER=%s GIT_PAGER=%s SIZE=' \"$PAGER\" \"$GIT_PAGER\"; stty size",
+		"cwd":     tmp,
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("term_run failed: %v %+v", err, res)
+	}
+	out := res.Content[0].Text
+	if !strings.Contains(out, "PAGER=cat GIT_PAGER=cat") {
+		t.Fatalf("expected PAGER=cat and GIT_PAGER=cat in PTY env, got:\n%s", out)
+	}
+	if !strings.Contains(out, "SIZE=40 120") {
+		t.Fatalf("expected default PTY window size 40 120, got:\n%s", out)
 	}
 }

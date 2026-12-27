@@ -18,8 +18,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
-      - name: Vet
-        run: go vet ./...
+      - name: Format Check (gofmt)
+        run: test -z "$(gofmt -l .)"
+      - name: Vet (arm64 & amd64)
+        run: |
+          go vet ./...
+          GOOS=darwin GOARCH=amd64 go vet ./...
       - name: Test with Race Detector
         run: go test -v -race ./...
       - name: Verify Release Packaging

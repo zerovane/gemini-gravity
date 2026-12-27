@@ -28,7 +28,7 @@ type DownstreamTool struct {
 	InputSchema map[string]any `json:"inputSchema,omitempty"`
 }
 
-// DownstreamClient abstracts downstream MCP transports (Phase 1: stdio; Phase 2: Streamable HTTP/SSE).
+// DownstreamClient abstracts local stdio and remote Streamable HTTP / SSE MCP transports.
 type DownstreamClient interface {
 	ListTools(ctx context.Context) ([]DownstreamTool, error)
 	CallTool(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error)
@@ -257,17 +257,7 @@ func (c *stdioClient) notify(method string, params any) error {
 }
 
 func (c *stdioClient) ListTools(ctx context.Context) ([]DownstreamTool, error) {
-	raw, err := c.request(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
-	}
-	var parsed struct {
-		Tools []DownstreamTool `json:"tools"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
-	}
-	return parsed.Tools, nil
+	return listPaginatedTools(ctx, c.request)
 }
 
 func (c *stdioClient) CallTool(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error) {
@@ -311,12 +301,13 @@ func (c *stdioClient) Close() error {
 
 type managedServer struct {
 	name     string
+	kind     string
 	cfg      config.MCPServerConfig
 	client   DownstreamClient
 	lastUsed time.Time
 }
 
-// Provider manages downstream local stdio MCP servers with lazy spawn, schema cache, and idle TTL eviction.
+// Provider manages downstream local stdio and remote HTTP/SSE MCP servers with lazy connect, schema cache, and idle TTL eviction.
 type Provider struct {
 	guard         *policy.Guard
 	cacheFile     string
@@ -391,12 +382,16 @@ func (p *Provider) maybeAutoReload() {
 	}
 	p.lastModTime = info.ModTime()
 	cacheDirty := false
+	var toClose []DownstreamClient
 	for name, oldCfg := range p.configs {
 		newCfg, exists := parsed.MCPServers[name]
 		if !exists || newCfg.Disabled || !reflect.DeepEqual(oldCfg, newCfg) {
 			if ms, running := p.active[name]; running {
-				_ = ms.client.Close()
+				toClose = append(toClose, ms.client)
 				delete(p.active, name)
+			}
+			if !exists {
+				p.spawnLocks.Delete(name)
 			}
 			if !exists || !reflect.DeepEqual(oldCfg, newCfg) {
 				delete(p.cache, name)
@@ -408,20 +403,34 @@ func (p *Provider) maybeAutoReload() {
 	if cacheDirty {
 		p.saveCacheLocked()
 	}
+	// Close evicted clients outside p.mu so 1.5s SIGTERM/DELETE teardowns never stall concurrent hub requests.
+	p.mu.Unlock()
+	for _, cl := range toClose {
+		_ = cl.Close()
+	}
+	p.mu.Lock()
 }
 
 func (p *Provider) Reload(mcpCfg *config.MCPConfig) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	toClose := make([]DownstreamClient, 0, len(p.active))
 	for name, ms := range p.active {
-		_ = ms.client.Close()
+		toClose = append(toClose, ms.client)
 		delete(p.active, name)
 	}
-	if mcpCfg != nil {
-		p.configs = mcpCfg.MCPServers
-	} else {
-		p.configs = map[string]config.MCPServerConfig{}
+	nextCfgs := map[string]config.MCPServerConfig{}
+	if mcpCfg != nil && mcpCfg.MCPServers != nil {
+		nextCfgs = mcpCfg.MCPServers
 	}
+	p.spawnLocks.Range(func(key, _ any) bool {
+		if name, ok := key.(string); ok {
+			if _, exists := nextCfgs[name]; !exists {
+				p.spawnLocks.Delete(name)
+			}
+		}
+		return true
+	})
+	p.configs = nextCfgs
 	if p.mcpConfigFile != "" {
 		if info, err := os.Stat(p.mcpConfigFile); err == nil {
 			p.lastModTime = info.ModTime()
@@ -429,6 +438,11 @@ func (p *Provider) Reload(mcpCfg *config.MCPConfig) {
 	}
 	p.cache = map[string][]DownstreamTool{}
 	p.saveCacheLocked()
+	p.mu.Unlock()
+
+	for _, cl := range toClose {
+		_ = cl.Close()
+	}
 }
 
 func (p *Provider) ShutdownAll() {
@@ -438,10 +452,15 @@ func (p *Provider) ShutdownAll() {
 		close(p.stopCh)
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	toClose := make([]DownstreamClient, 0, len(p.active))
 	for name, ms := range p.active {
-		_ = ms.client.Close()
+		toClose = append(toClose, ms.client)
 		delete(p.active, name)
+	}
+	p.mu.Unlock()
+
+	for _, cl := range toClose {
+		_ = cl.Close()
 	}
 }
 
@@ -458,7 +477,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
 			Name:        "hub_list",
-			Description: "List configured downstream local MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering.",
+			Description: "List configured downstream local and remote HTTP/SSE MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -486,7 +505,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "hub_call",
-			Description: "Invoke a downstream local MCP tool by server.tool with JSON arguments (lazy-spawns server and auto-evicts when idle).",
+			Description: "Invoke a downstream local or remote MCP tool by server.tool with JSON arguments (lazy-connects server and auto-evicts when idle).",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
@@ -543,35 +562,25 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 	}
 
 	type srvResult struct {
-		name       string
-		remoteHTTP bool
-		state      string
-		tools      []DownstreamTool
-		err        error
+		name  string
+		state string
+		tools []DownstreamTool
+		err   error
 	}
 
 	results := make([]srvResult, len(names))
 	var wg sync.WaitGroup
 	for idx, name := range names {
-		cfg := cfgsSnap[name]
-		if strings.TrimSpace(cfg.Command) == "" && strings.TrimSpace(cfg.URL) != "" {
-			results[idx] = srvResult{name: name, remoteHTTP: true}
-			continue
-		}
 		wg.Add(1)
 		go func(i int, srvName string) {
 			defer wg.Done()
 			srvCtx := ctx
 			var cancel context.CancelFunc
 			if refresh {
-				srvCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+				srvCtx, cancel = context.WithTimeout(ctx, 15*time.Second)
 				defer cancel()
 			}
-			tools, running, err := p.getTools(srvCtx, srvName, refresh)
-			state := "idle"
-			if running {
-				state = "running"
-			}
+			tools, stateLabel, err := p.getToolsWithState(srvCtx, srvName, refresh)
 			if qLower != "" && err == nil {
 				filtered := make([]DownstreamTool, 0, len(tools))
 				for _, t := range tools {
@@ -582,7 +591,7 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 				}
 				tools = filtered
 			}
-			results[i] = srvResult{name: srvName, state: state, tools: tools, err: err}
+			results[i] = srvResult{name: srvName, state: stateLabel, tools: tools, err: err}
 		}(idx, name)
 	}
 	wg.Wait()
@@ -596,13 +605,6 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 	var sb strings.Builder
 	shown := 0
 	for _, r := range results {
-		if r.remoteHTTP {
-			if qLower == "" {
-				sb.WriteString(fmt.Sprintf("- %s [remote-http] (skipped: local stdio hub)\n", r.name))
-				shown++
-			}
-			continue
-		}
 		if r.err != nil {
 			if qLower == "" || strings.Contains(strings.ToLower(r.name), qLower) {
 				sb.WriteString(fmt.Sprintf("- %s [%s] error: %v\n", r.name, r.state, r.err))
@@ -692,11 +694,9 @@ func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protoc
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
-	callArgs := map[string]any{}
-	if rawJSON, ok := args["args_json"].(string); ok && strings.TrimSpace(rawJSON) != "" {
-		if err := json.Unmarshal([]byte(rawJSON), &callArgs); err != nil {
-			return protocol.ErrorResult(fmt.Sprintf("invalid args_json: %v", err)), nil
-		}
+	callArgs, err := parseFlexibleArgsObject(args)
+	if err != nil {
+		return protocol.ErrorResult(err.Error()), nil
 	}
 
 	client, cfg, err := p.ensureClient(serverName)
@@ -713,34 +713,73 @@ func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protoc
 	return res, nil
 }
 
+func formatServerState(cfg config.MCPServerConfig, activeKind string, running bool) string {
+	kind := activeKind
+	if kind == "" && cfg.IsRemoteHTTP() {
+		if strings.EqualFold(strings.TrimSpace(cfg.Type), "sse") {
+			kind = "remote-sse"
+		} else {
+			kind = "remote-http"
+		}
+	}
+	if kind == "remote-http" || kind == "remote-sse" {
+		if running {
+			return kind + ", connected"
+		}
+		return kind + ", idle"
+	}
+	if running {
+		return "running"
+	}
+	return "idle"
+}
+
 func (p *Provider) getTools(ctx context.Context, serverName string, refresh bool) ([]DownstreamTool, bool, error) {
+	tools, state, err := p.getToolsWithState(ctx, serverName, refresh)
+	running := state == "running" || strings.HasSuffix(state, "connected")
+	return tools, running, err
+}
+
+func (p *Provider) getToolsWithState(ctx context.Context, serverName string, refresh bool) ([]DownstreamTool, string, error) {
 	p.mu.Lock()
 	cfg, ok := p.configs[serverName]
-	_, running := p.active[serverName]
+	ms, running := p.active[serverName]
+	activeKind := ""
+	if ms != nil {
+		activeKind = ms.kind
+	}
 	cached, hasCache := p.cache[serverName]
 	p.mu.Unlock()
 	if !ok {
-		return nil, false, fmt.Errorf("unknown downstream MCP server: %s", serverName)
+		return nil, "idle", fmt.Errorf("unknown downstream MCP server: %s", serverName)
 	}
+	stateLabel := formatServerState(cfg, activeKind, running)
 	if hasCache && !refresh {
-		return filterTools(cached, cfg), running, nil
+		return filterTools(cached, cfg), stateLabel, nil
 	}
 	if !refresh {
-		return nil, running, nil
+		return nil, stateLabel, nil
 	}
 	client, _, err := p.ensureClient(serverName)
 	if err != nil {
-		return nil, false, err
+		return nil, stateLabel, err
 	}
+	p.mu.Lock()
+	if msNow := p.active[serverName]; msNow != nil {
+		activeKind = msNow.kind
+	}
+	p.mu.Unlock()
+	liveState := formatServerState(cfg, activeKind, true)
+
 	tools, err := client.ListTools(ctx)
 	if err != nil {
-		return nil, true, err
+		return nil, liveState, err
 	}
 	p.mu.Lock()
 	p.cache[serverName] = tools
 	p.saveCacheLocked()
 	p.mu.Unlock()
-	return filterTools(tools, cfg), true, nil
+	return filterTools(tools, cfg), liveState, nil
 }
 
 func (p *Provider) lockForServer(serverName string) *sync.Mutex {
@@ -773,10 +812,17 @@ func (p *Provider) ensureClient(serverName string) (DownstreamClient, config.MCP
 	}
 	p.mu.Unlock()
 
-	if cfg.URL != "" && cfg.Command == "" {
-		return nil, cfg, fmt.Errorf("HTTP/SSE downstream MCP (%s) is scheduled for Phase 2; configure stdio command for now", serverName)
+	var (
+		c    DownstreamClient
+		kind string
+		err  error
+	)
+	if cfg.IsRemoteHTTP() {
+		c, kind, err = startRemoteClient(serverName, cfg)
+	} else {
+		c, err = startStdioClient(serverName, cfg)
+		kind = "stdio"
 	}
-	c, err := startStdioClient(serverName, cfg)
 	if err != nil {
 		return nil, cfg, err
 	}
@@ -784,6 +830,7 @@ func (p *Provider) ensureClient(serverName string) (DownstreamClient, config.MCP
 	p.mu.Lock()
 	p.active[serverName] = &managedServer{
 		name:     serverName,
+		kind:     kind,
 		cfg:      cfg,
 		client:   c,
 		lastUsed: time.Now(),
@@ -802,6 +849,7 @@ func (p *Provider) reapLoop() {
 		case <-ticker.C:
 			defaultTTL := time.Duration(p.guard.Config().DefaultMCPIdleSec) * time.Second
 			now := time.Now()
+			var toClose []DownstreamClient
 			p.mu.Lock()
 			for name, ms := range p.active {
 				ttl := defaultTTL
@@ -809,11 +857,14 @@ func (p *Provider) reapLoop() {
 					ttl = time.Duration(ms.cfg.IdleTimeoutSec) * time.Second
 				}
 				if now.Sub(ms.lastUsed) > ttl {
-					_ = ms.client.Close()
+					toClose = append(toClose, ms.client)
 					delete(p.active, name)
 				}
 			}
 			p.mu.Unlock()
+			for _, cl := range toClose {
+				_ = cl.Close()
+			}
 		}
 	}
 }
@@ -838,6 +889,35 @@ func (p *Provider) saveCacheLocked() {
 		return
 	}
 	_ = os.WriteFile(p.cacheFile, b, 0o600)
+}
+
+func parseFlexibleArgsObject(args map[string]any) (map[string]any, error) {
+	raw, has := args["args_json"]
+	if !has {
+		raw, has = args["args"]
+	}
+	if !has || raw == nil {
+		return map[string]any{}, nil
+	}
+	switch v := raw.(type) {
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return map[string]any{}, nil
+		}
+		out := map[string]any{}
+		if err := json.Unmarshal([]byte(v), &out); err != nil {
+			return nil, fmt.Errorf("invalid args_json: %v", err)
+		}
+		return out, nil
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, val := range v {
+			out[k] = val
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("invalid args_json: expected JSON object string or object")
+	}
 }
 
 func splitTarget(target string) (string, string, error) {

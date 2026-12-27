@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 )
@@ -35,16 +36,104 @@ type Config struct {
 	DefaultMCPIdleSec   int                `json:"default_mcp_idle_sec"`
 }
 
-// MCPServerConfig follows the standard mcp.json format for local stdio (and future HTTP) servers.
+// MCPServerConfig follows the standard mcp.json / ~/.claude.json format for local stdio and remote Streamable HTTP / SSE servers.
 type MCPServerConfig struct {
+	Type           string            `json:"type,omitempty"`
 	Command        string            `json:"command,omitempty"`
 	Args           []string          `json:"args,omitempty"`
 	Env            map[string]string `json:"env,omitempty"`
 	URL            string            `json:"url,omitempty"`
+	ServerURL      string            `json:"serverUrl,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
 	IncludeTools   []string          `json:"includeTools,omitempty"`
 	ExcludeTools   []string          `json:"excludeTools,omitempty"`
 	IdleTimeoutSec int               `json:"idleTimeoutSec,omitempty"`
 	Disabled       bool              `json:"disabled,omitempty"`
+}
+
+// EffectiveURL returns the configured remote endpoint URL with ${VAR} placeholders expanded.
+func (c MCPServerConfig) EffectiveURL() string {
+	raw := strings.TrimSpace(c.URL)
+	if raw == "" {
+		raw = strings.TrimSpace(c.ServerURL)
+	}
+	if raw == "" {
+		return ""
+	}
+	return ExpandEnvVars(raw, c.Env)
+}
+
+// IsRemoteHTTP reports whether this entry targets a remote HTTP/SSE MCP endpoint rather than a local stdio command.
+func (c MCPServerConfig) IsRemoteHTTP() bool {
+	return strings.TrimSpace(c.Command) == "" && c.EffectiveURL() != ""
+}
+
+// ResolvedHeaders returns a copy of Headers with ${VAR} and ${VAR:-default} placeholders expanded.
+func (c MCPServerConfig) ResolvedHeaders() map[string]string {
+	if len(c.Headers) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(c.Headers))
+	for k, v := range c.Headers {
+		kTrim := strings.TrimSpace(k)
+		if kTrim == "" {
+			continue
+		}
+		out[kTrim] = ExpandEnvVars(v, c.Env)
+	}
+	return out
+}
+
+// ExpandEnvVars expands ${VAR} and ${VAR:-default} placeholders against extra first, then host process environment.
+func ExpandEnvVars(s string, extra map[string]string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	var sb strings.Builder
+	i := 0
+	for i < len(s) {
+		idx := strings.Index(s[i:], "${")
+		if idx < 0 {
+			sb.WriteString(s[i:])
+			break
+		}
+		sb.WriteString(s[i : i+idx])
+		start := i + idx + 2
+		endRel := strings.IndexByte(s[start:], '}')
+		if endRel < 0 {
+			sb.WriteString(s[i+idx:])
+			break
+		}
+		expr := s[start : start+endRel]
+		key := expr
+		defVal := ""
+		hasDef := false
+		if sep := strings.Index(expr, ":-"); sep >= 0 {
+			key = expr[:sep]
+			defVal = expr[sep+2:]
+			hasDef = true
+		}
+		val := ""
+		found := false
+		if extra != nil {
+			if v, ok := extra[key]; ok {
+				val = v
+				found = true
+			}
+		}
+		if !found {
+			if v, ok := LookupUserEnv(key); ok {
+				val = v
+				found = true
+			}
+		}
+		if (!found || val == "") && hasDef {
+			val = defVal
+		}
+		sb.WriteString(val)
+		i = start + endRel + 1
+	}
+	return sb.String()
 }
 
 // MCPConfig is the root structure of ~/.gemini-gravity/mcp.json.
@@ -68,10 +157,33 @@ type Paths struct {
 	MCPCacheFile  string
 }
 
+// IsSandboxedHome reports whether dir is an isolated client command sandbox home
+// (such as ~/.gemini/users/<slot>) rather than the real macOS host home directory.
+func IsSandboxedHome(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	slash := filepath.ToSlash(filepath.Clean(dir))
+	return strings.Contains(slash, "/.gemini/") || strings.HasSuffix(slash, "/.gemini")
+}
+
+// RealUserHomeDir returns the host user's home directory, resolving through os/user.Current()
+// when $HOME has been redirected into a ~/.gemini/... sandbox while preserving test $HOME overrides.
+func RealUserHomeDir() string {
+	envHome, _ := os.UserHomeDir()
+	if envHome != "" && !IsSandboxedHome(envHome) {
+		return envHome
+	}
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		return u.HomeDir
+	}
+	return envHome
+}
+
 func ResolvePaths() Paths {
 	base := os.Getenv("GEMINI_GRAVITY_HOME")
 	if base == "" {
-		home, _ := os.UserHomeDir()
+		home := RealUserHomeDir()
 		base = filepath.Join(home, ".gemini-gravity")
 	}
 	fallback := os.Getenv("GEMINI_GRAVITY_FALLBACK_DIR")
@@ -105,7 +217,7 @@ func (p Paths) EnsureDirs() error {
 }
 
 func DefaultConfig() *Config {
-	home, _ := os.UserHomeDir()
+	home := RealUserHomeDir()
 	return &Config{
 		SchemaVersion:  SchemaVersion,
 		DefaultProfile: "default",
@@ -148,14 +260,63 @@ func DefaultConfig() *Config {
 
 func ExpandHome(p string) string {
 	if p == "~" {
-		home, _ := os.UserHomeDir()
-		return home
+		return RealUserHomeDir()
 	}
 	if strings.HasPrefix(p, "~/") {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, p[2:])
+		return filepath.Join(RealUserHomeDir(), p[2:])
 	}
 	return p
+}
+
+func normalizeConfigDefaults(cfg *Config) *Config {
+	if cfg.MaxPayloadBytes <= 0 {
+		cfg.MaxPayloadBytes = 16384
+	}
+	if cfg.PTYRingBytes <= 0 {
+		cfg.PTYRingBytes = 2 * 1024 * 1024
+	}
+	if cfg.FastTimeoutMS <= 0 {
+		cfg.FastTimeoutMS = 5000
+	}
+	if cfg.SlowTimeoutMS <= 0 {
+		cfg.SlowTimeoutMS = 18000
+	}
+	if cfg.SyncExecMS <= 0 {
+		cfg.SyncExecMS = 10000
+	}
+	if cfg.DefaultMCPIdleSec <= 0 {
+		cfg.DefaultMCPIdleSec = 600
+	}
+	return cfg
+}
+
+// ReadConfigReadOnly parses config.json without creating directories or writing default files.
+func ReadConfigReadOnly(paths Paths) (*Config, error) {
+	data, err := os.ReadFile(paths.ConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	cfg := DefaultConfig()
+	if err := json.Unmarshal(data, cfg); err != nil {
+		return nil, err
+	}
+	return normalizeConfigDefaults(cfg), nil
+}
+
+// ReadMCPConfigReadOnly parses mcp.json without creating directories or writing default files.
+func ReadMCPConfigReadOnly(paths Paths) (*MCPConfig, error) {
+	data, err := os.ReadFile(paths.MCPConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	mc := &MCPConfig{MCPServers: map[string]MCPServerConfig{}}
+	if err := json.Unmarshal(data, mc); err != nil {
+		return nil, err
+	}
+	if mc.MCPServers == nil {
+		mc.MCPServers = map[string]MCPServerConfig{}
+	}
+	return mc, nil
 }
 
 func LoadOrInitConfig(paths Paths) (*Config, error) {
@@ -177,25 +338,7 @@ func LoadOrInitConfig(paths Paths) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
-	if cfg.MaxPayloadBytes <= 0 {
-		cfg.MaxPayloadBytes = 16384
-	}
-	if cfg.PTYRingBytes <= 0 {
-		cfg.PTYRingBytes = 2 * 1024 * 1024
-	}
-	if cfg.FastTimeoutMS <= 0 {
-		cfg.FastTimeoutMS = 5000
-	}
-	if cfg.SlowTimeoutMS <= 0 {
-		cfg.SlowTimeoutMS = 18000
-	}
-	if cfg.SyncExecMS <= 0 {
-		cfg.SyncExecMS = 10000
-	}
-	if cfg.DefaultMCPIdleSec <= 0 {
-		cfg.DefaultMCPIdleSec = 600
-	}
-	return cfg, nil
+	return normalizeConfigDefaults(cfg), nil
 }
 
 func SaveConfig(path string, cfg *Config) error {

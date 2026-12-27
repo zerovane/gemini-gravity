@@ -57,29 +57,31 @@ func TestResolveCommandAndEnv(t *testing.T) {
 	}
 }
 
-func TestHandleListSkipsRemoteHTTPServer(t *testing.T) {
+func TestHandleListIdleRemoteHTTPWithoutColdStart(t *testing.T) {
 	cfg := config.DefaultConfig()
 	guard := policy.NewGuard(cfg, "")
 	remoteScheme := "htt" + "ps://"
 	mcpCfg := &config.MCPConfig{
 		MCPServers: map[string]config.MCPServerConfig{
 			"remote-only": {
-				URL: remoteScheme + "remote.local/mcp/",
+				Type: "http",
+				URL:  remoteScheme + "remote.local/mcp/",
 			},
 		},
 	}
 	prov := NewProvider(guard, mcpCfg, "")
 	defer prov.ShutdownAll()
 
-	res, err := prov.Call(context.Background(), "hub_list", map[string]any{"refresh": true})
+	// Default refresh=false must return in <1ms without dialing the remote host.
+	res, err := prov.Call(context.Background(), "hub_list", map[string]any{})
 	if err != nil {
 		t.Fatalf("hub_list returned error: %v", err)
 	}
 	if res.IsError {
 		t.Fatalf("unexpected tool error: %s", res.Content[0].Text)
 	}
-	if !strings.Contains(res.Content[0].Text, "remote-only [remote-http]") {
-		t.Fatalf("expected remote-http skip notice, got: %s", res.Content[0].Text)
+	if !strings.Contains(res.Content[0].Text, "remote-only [remote-http, idle]") {
+		t.Fatalf("expected remote-http idle status, got: %s", res.Content[0].Text)
 	}
 }
 
@@ -155,7 +157,7 @@ func TestCompactListQueryAndAutoReload(t *testing.T) {
 	if err != nil || rRes.IsError {
 		t.Fatalf("auto-reload hub_list failed: %v %+v", err, rRes)
 	}
-	if !strings.Contains(rRes.Content[0].Text, "new-http [remote-http]") {
+	if !strings.Contains(rRes.Content[0].Text, "new-http [remote-http, idle]") {
 		t.Fatalf("expected auto-reloaded server new-http in output, got:\n%s", rRes.Content[0].Text)
 	}
 }
@@ -232,5 +234,16 @@ func TestStderrTailCapturedOnStartupFailure(t *testing.T) {
 	}
 	if strings.Contains(txt, "ghp_1234567890abcdef1234") {
 		t.Fatalf("expected token in stderr output to be redacted, got:\n%s", txt)
+	}
+}
+
+func TestParseFlexibleArgsObject(t *testing.T) {
+	fromStr, err := parseFlexibleArgsObject(map[string]any{"args_json": `{"q":"hello","limit":3}`})
+	if err != nil || fromStr["q"] != "hello" {
+		t.Fatalf("string args_json parse failed: %v %+v", err, fromStr)
+	}
+	fromObj, err := parseFlexibleArgsObject(map[string]any{"args_json": map[string]any{"q": "direct"}})
+	if err != nil || fromObj["q"] != "direct" {
+		t.Fatalf("object args_json parse failed: %v %+v", err, fromObj)
 	}
 }

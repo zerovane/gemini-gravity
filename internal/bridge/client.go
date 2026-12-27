@@ -203,10 +203,16 @@ func (c *Client) ListTools(ctx context.Context) ([]protocol.ToolSpec, error) {
 }
 
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (*protocol.ToolResult, error) {
-	raw, err := c.Call(ctx, "tools/call", map[string]any{
+	params := map[string]any{
 		"name":      name,
 		"arguments": args,
-	})
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl).Milliseconds(); rem > 20500 {
+			params["timeout_ms"] = rem
+		}
+	}
+	raw, err := c.Call(ctx, "tools/call", params)
 	if err != nil {
 		return nil, err
 	}

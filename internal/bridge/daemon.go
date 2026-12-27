@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"gemini-gravity/internal/config"
-	"gemini-gravity/internal/events"
 	"gemini-gravity/internal/fs"
 	"gemini-gravity/internal/mcphub"
 	"gemini-gravity/internal/policy"
@@ -24,7 +23,6 @@ import (
 type Router struct {
 	paths     config.Paths
 	guard     *policy.Guard
-	bus       *events.Bus
 	fsProv    *fs.Provider
 	ptyProv   *pty.Provider
 	hubProv   *mcphub.Provider
@@ -43,17 +41,15 @@ type Router struct {
 }
 
 func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig) *Router {
-	bus := events.NewBus()
 	guard := policy.NewGuard(cfg, paths.AuditLogFile)
-	fsProv := fs.NewProvider(guard, paths.SnapshotsDir, bus)
-	ptyProv := pty.NewProvider(guard, paths.PTYLogsDir, bus)
+	fsProv := fs.NewProvider(guard, paths.SnapshotsDir)
+	ptyProv := pty.NewProvider(guard, paths.PTYLogsDir)
 	hubProv := mcphub.NewProvider(guard, mcpCfg, paths.MCPCacheFile)
 	hubProv.SetConfigFile(paths.MCPConfigFile)
 
 	r := &Router{
 		paths:     paths,
 		guard:     guard,
-		bus:       bus,
 		fsProv:    fsProv,
 		ptyProv:   ptyProv,
 		hubProv:   hubProv,
@@ -125,6 +121,10 @@ func (r *Router) ListTools() []protocol.ToolSpec {
 }
 
 func (r *Router) CallTool(parentCtx context.Context, name string, args map[string]any) *protocol.ToolResult {
+	return r.CallToolWithTimeout(parentCtx, name, args, 0)
+}
+
+func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, args map[string]any, overrideTimeout time.Duration) *protocol.ToolResult {
 	start := time.Now()
 	r.maybeAutoReloadConfig()
 
@@ -145,6 +145,12 @@ func (r *Router) CallTool(parentCtx context.Context, name string, args map[strin
 	if lane == protocol.LaneFast {
 		sem = r.fastSem
 		timeout = time.Duration(cfg.FastTimeoutMS) * time.Millisecond
+	}
+	if overrideTimeout > timeout {
+		if overrideTimeout > 5*time.Minute {
+			overrideTimeout = 5 * time.Minute
+		}
+		timeout = overrideTimeout
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
@@ -358,7 +364,11 @@ func (d *Daemon) dispatch(ctx context.Context, req protocol.RPCRequest) protocol
 	case "tools/call":
 		name, _ := req.Params["name"].(string)
 		args, _ := req.Params["arguments"].(map[string]any)
-		res := d.router.CallTool(ctx, name, args)
+		var override time.Duration
+		if tms, ok := req.Params["timeout_ms"].(float64); ok && tms > 0 {
+			override = time.Duration(int64(tms)) * time.Millisecond
+		}
+		res := d.router.CallToolWithTimeout(ctx, name, args, override)
 		return protocol.RPCResponse{ID: req.ID, Result: res}
 	default:
 		return protocol.RPCResponse{ID: req.ID, Error: fmt.Sprintf("unknown method: %s", req.Method)}

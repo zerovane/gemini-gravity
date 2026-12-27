@@ -20,7 +20,9 @@ mkdir -p "${INSTALL_DIR}" "${PLIST_DIR}" "${LOG_DIR}"
 
 echo "[1/4] Building gemini-gravity..."
 TMP_BIN="${BIN_PATH}.tmp.$$"
-BUILD_VER="$(cd "${REPO_DIR}" && git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo '0.1.1')"
+CODE_VER="$(awk -F'"' '/var Version =/ {print $2; exit}' "${REPO_DIR}/internal/protocol/types.go")"
+TAG_VER="$(cd "${REPO_DIR}" && git describe --tags --exact-match 2>/dev/null | sed 's/^v//' || true)"
+BUILD_VER="${TAG_VER:-${CODE_VER:-0.2.0}}"
 (cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X gemini-gravity/internal/protocol.Version=${BUILD_VER}" -o "${TMP_BIN}" ./cmd/gemini-gravity)
 chmod 755 "${TMP_BIN}"
 xattr -cr "${TMP_BIN}" 2>/dev/null || true

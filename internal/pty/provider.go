@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"gemini-gravity/internal/config"
-	"gemini-gravity/internal/events"
 	"gemini-gravity/internal/policy"
 	"gemini-gravity/internal/protocol"
 )
@@ -103,7 +102,6 @@ type Session struct {
 type Provider struct {
 	guard   *policy.Guard
 	logsDir string
-	bus     *events.Bus
 
 	mu       sync.RWMutex
 	sessions map[string]*Session
@@ -111,11 +109,10 @@ type Provider struct {
 	stopCh   chan struct{}
 }
 
-func NewProvider(guard *policy.Guard, logsDir string, bus *events.Bus) *Provider {
+func NewProvider(guard *policy.Guard, logsDir string) *Provider {
 	p := &Provider{
 		guard:    guard,
 		logsDir:  logsDir,
-		bus:      bus,
 		sessions: make(map[string]*Session),
 		stopCh:   make(chan struct{}),
 	}
@@ -559,7 +556,9 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 	cmd.Stdout = slave
 	cmd.Stderr = slave
 	_, env := config.BuildAugmentedEnv(map[string]string{
-		"TERM": "xterm-256color",
+		"TERM":      "xterm-256color",
+		"PAGER":     "cat",
+		"GIT_PAGER": "cat",
 	})
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -645,9 +644,6 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 		_ = master.Close()
 		if sess.logF != nil {
 			_ = sess.logF.Close()
-		}
-		if p.bus != nil {
-			p.bus.Publish("pty.exited", map[string]any{"session_id": sid, "exit_code": code})
 		}
 	}()
 
