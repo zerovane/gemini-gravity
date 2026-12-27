@@ -4,6 +4,10 @@
 
 > **Give Gemini for macOS real local gravity** — hash-verified atomic file patching, persistent PTY sessions past the 25-second timeout, a `<1ms` local `stdio` & remote HTTP/SSE MCP hub, and a compaction-proof dual bridge in one **~7 MB zero-dependency Go binary**.
 
+<p align="center">
+  <img src="./assets/terminal-demo.svg" width="100%" alt="gemini-gravity macOS terminal workflow demo — sub-millisecond local and remote MCP hub, persistent PTY past 25s timeout, and SHA-256 hash-verified atomic patch and undo">
+</p>
+
 **Gemini for macOS** supports local `stdio` MCP servers, which makes it tantalizingly close to a native coding agent. In real engineering sessions, however, five walls hit fast: **App Sandbox `Operation not permitted` errors (`status 126`)**, a **~25-second hard tool timeout** that kills builds and tests, **long-chat Context Compaction** silently dropping custom MCP tools, **cold-start & RAM bloat** when mounting multiple Node/Python MCP servers, and **blind full-file overwrites**.
 
 **`gemini-gravity`** solves all five with one lightweight binary and a user-level `launchd` host-bridge daemon — no public tunnels, no Docker, no Node/Python runtime required.

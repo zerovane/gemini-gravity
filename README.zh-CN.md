@@ -4,6 +4,10 @@
 
 > **把云端飘着的 Gemini 拉回 Mac 本地重力场** —— 集哈希校验原子补丁、突破 25 秒超时的持久化 PTY 终端池、`<1ms` 本地与远程 HTTP/SSE MCP 聚合总机与长对话防掉线双通道于一体的 **~7 MB 零依赖 Go 单文件引擎**。
 
+<p align="center">
+  <img src="./assets/terminal-demo.zh-CN.svg" width="100%" alt="gemini-gravity macOS 终端动态演示：亚毫秒级本地与远程 MCP 总机、突破 25 秒超时持久化真终端、SHA-256 文件指纹原子补丁与秒级快照回滚">
+</p>
+
 **Gemini for macOS** 原生开放了本地 `stdio` MCP 通道，但真正拿它写代码、跑构建、调本地工具链时，很快就会撞上五堵墙：**App 沙盒权限报错（`Operation not permitted` / `status 126`）**、**约 25 秒单次调用硬超时掐断编译测试**、**超长对话触发上下文压缩后自定义 MCP 直接掉线**、**挂载多个 Node/Python MCP 冷启动慢且常驻吃内存**，以及**整文件盲写容易改坏代码**。
 
 **`gemini-gravity`** 用一个无需任何运行时依赖的原生 Go 二进制 + `launchd` 用户态宿主守护进程一次性打通全部痛点 —— 无需公网隧道、无需 Docker、无需折腾权限弹窗。

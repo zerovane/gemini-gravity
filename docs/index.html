@@ -1,0 +1,2616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>gemini-gravity — Give Gemini for macOS Real Local Gravity</title>
+  <meta name="description" content="Zero-dependency Go host-bridge & local/remote MCP Hub for Gemini on macOS: SHA-256 atomic file patching, persistent PTY sessions past the 25s timeout, sub-millisecond 300+ MCP tool search, and compaction-proof dual bridge.">
+  <style>
+    :root {
+      /* Crisp Daylight Light Palette (Linear / Raycast Light inspired) */
+      --bg: #F8FAFC;
+      --bg-surface: #FFFFFF;
+      --bg-subtle: #F1F5F9;
+      --bg-hover: #EFF6FF;
+      --border: #E2E8F0;
+      --border-strong: #CBD5E1;
+      --border-glow: rgba(37, 99, 235, 0.38);
+
+      --text: #0F172A;
+      --text-sec: #475569;
+      --text-muted: #64748B;
+
+      --accent: #2563EB;
+      --accent-ink: #1D4ED8;
+      --accent-soft: #EFF6FF;
+      --accent-border: #BFDBFE;
+
+      --green: #059669;
+      --green-soft: #ECFDF5;
+      --green-border: #A7F3D0;
+
+      --amber: #D97706;
+      --amber-soft: #FFFBEB;
+      --amber-border: #FDE68A;
+
+      --purple: #7C3AED;
+      --purple-soft: #F5F3FF;
+      --purple-border: #DDD6FE;
+
+      --red: #DC2626;
+      --red-soft: #FEF2F2;
+      --red-border: #FECACA;
+
+      /* Crisp High-Contrast macOS Terminal Well */
+      --term-bg: #0F172A;
+      --term-elev: #162033;
+      --term-hdr: #1E293B;
+      --term-border: #283548;
+      --term-text: #F1F5F9;
+      --term-muted: #94A3B8;
+
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, Consolas, "Noto Sans Mono CJK SC", monospace;
+      --radius-xl: 16px;
+      --radius-lg: 13px;
+      --radius-md: 10px;
+      --radius-sm: 7px;
+      --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -6px rgba(15, 23, 42, 0.06);
+      --shadow-glow: 0 10px 28px -8px rgba(37, 99, 235, 0.14), 0 0 0 1px rgba(37, 99, 235, 0.22);
+      --shadow-elev: 0 20px 50px -14px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      min-height: 100vh;
+      overflow-x: hidden;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(880px 380px at 50% -60px, rgba(37, 99, 235, 0.08), transparent 72%),
+        radial-gradient(620px 320px at 86% 240px, rgba(5, 150, 105, 0.06), transparent 70%);
+      line-height: 1.6;
+      position: relative;
+    }
+
+    /* Soft Architectural Dot-Matrix Backdrop in Hero */
+    .dot-backdrop {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 620px;
+      pointer-events: none;
+      z-index: 0;
+      background-image: radial-gradient(rgba(15, 23, 42, 0.10) 1px, transparent 1px);
+      background-size: 22px 22px;
+      -webkit-mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.32) 62%, transparent 100%);
+      mask-image: linear-gradient(180deg, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.32) 62%, transparent 100%);
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    button, input {
+      font-family: inherit;
+    }
+
+    .container {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    /* Blinking Terminal Cursor & Live Status Pulse */
+    @keyframes caretBlink {
+      0%, 48% { opacity: 1; }
+      50%, 100% { opacity: 0; }
+    }
+
+    .term-caret {
+      display: inline-block;
+      width: 7.5px;
+      height: 14px;
+      vertical-align: -2px;
+      margin-left: 5px;
+      border-radius: 1.5px;
+      background: #38BDF8;
+      animation: caretBlink 1.05s steps(1, end) infinite;
+    }
+
+    @keyframes softPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.4); }
+      50% { box-shadow: 0 0 0 5px rgba(5, 150, 105, 0); }
+    }
+
+    /* Sticky Frosted Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      background: rgba(255, 255, 255, 0.84);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 60px;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 750;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #2563EB, #059669);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
+      flex-shrink: 0;
+    }
+
+    .version-pill {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 650;
+      color: var(--green);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      font-size: 13.5px;
+      font-weight: 550;
+      color: var(--text-sec);
+    }
+
+    .nav-links a {
+      transition: color 0.15s ease;
+    }
+
+    .nav-links a:hover {
+      color: var(--accent);
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .lang-switch {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 2px;
+    }
+
+    .lang-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-sec);
+      font-size: 12px;
+      font-weight: 650;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .lang-btn.active {
+      background: var(--bg-surface);
+      color: var(--text);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+    }
+
+    .gh-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 650;
+      padding: 6px 13px;
+      border-radius: 8px;
+      background: var(--text);
+      border: 1px solid var(--text);
+      color: #FFFFFF;
+      transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .gh-btn:hover {
+      background: #1E293B;
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.16);
+    }
+
+    /* Hero Section */
+    .hero {
+      padding: 52px 0 34px;
+      text-align: center;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent-ink);
+      background: var(--bg-surface);
+      border: 1px solid var(--accent-border);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.08);
+      padding: 5px 14px;
+      border-radius: 999px;
+      margin-bottom: 18px;
+    }
+
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      animation: softPulse 2.2s infinite;
+    }
+
+    .hero h1 {
+      font-size: clamp(26px, 3.9vw, 44px);
+      line-height: 1.18;
+      letter-spacing: -0.03em;
+      font-weight: 850;
+      max-width: 980px;
+      margin: 0 auto 14px;
+      text-wrap: balance;
+      color: var(--text);
+    }
+
+    .hero-grad {
+      background: linear-gradient(95deg, #0F172A 18%, #1D4ED8 62%, #059669 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    .hero-sub {
+      font-size: clamp(14.5px, 1.65vw, 17px);
+      color: var(--text-sec);
+      max-width: 800px;
+      margin: 0 auto 26px;
+      text-wrap: balance;
+    }
+
+    /* 4 Grounded Metric Cards with Micro-Glow Hover */
+    .metrics-row {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      max-width: 920px;
+      margin: 0 auto 26px;
+    }
+
+    .metric-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 15px;
+      text-align: left;
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    }
+
+    .metric-card:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+      transform: translateY(-1px);
+    }
+
+    .metric-val {
+      font-family: var(--mono);
+      font-size: 20px;
+      font-weight: 750;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+
+    .metric-lbl {
+      font-size: 12.2px;
+      color: var(--text-sec);
+      margin-top: 2px;
+      font-weight: 500;
+    }
+
+    /* Install Command Card */
+    .install-card {
+      max-width: 920px;
+      margin: 0 auto;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      box-shadow: var(--shadow-elev);
+      text-align: left;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .install-card:hover {
+      border-color: rgba(37, 99, 235, 0.42);
+    }
+
+    .install-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .install-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .install-tab {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-sec);
+      font-size: 12.5px;
+      font-weight: 650;
+      padding: 5px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .install-tab:hover {
+      color: var(--text);
+      background: rgba(15, 23, 42, 0.04);
+    }
+
+    .install-tab.active {
+      color: var(--accent-ink);
+      background: var(--bg-surface);
+      border-color: var(--accent-border);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    }
+
+    .arch-group {
+      display: none;
+      align-items: center;
+      gap: 3px;
+      background: var(--bg-surface);
+      padding: 2px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+
+    .arch-group.visible {
+      display: inline-flex;
+    }
+
+    .arch-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-sec);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 3px 9px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+
+    .arch-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+      font-weight: 700;
+    }
+
+    .install-body {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 20px;
+      background: var(--term-bg);
+    }
+
+    .cmd-scroll {
+      overflow-x: auto;
+      flex: 1;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.65;
+      color: var(--term-text);
+      white-space: pre;
+    }
+
+    .cmd-prompt {
+      color: #34D399;
+      user-select: none;
+      margin-right: 8px;
+      font-weight: 700;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 15px;
+      border-radius: 8px;
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      background: rgba(37, 99, 235, 0.22);
+      color: #E0F2FE;
+      font-size: 12.5px;
+      font-weight: 650;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: #2563EB;
+      border-color: #60A5FA;
+      color: #FFFFFF;
+    }
+
+    .copy-btn.copied {
+      background: rgba(5, 150, 105, 0.28);
+      border-color: #34D399;
+      color: #A7F3D0;
+    }
+
+    /* Light-Theme Primary Button Variant for Light Cards */
+    .copy-btn.light-btn {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-ink);
+    }
+
+    .copy-btn.light-btn:hover {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #FFFFFF;
+    }
+
+    .copy-btn.light-btn.copied {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+
+    .install-meta {
+      padding: 9px 18px;
+      background: var(--bg-surface);
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-sec);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .sha-text {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      word-break: break-all;
+    }
+
+    /* NEW: High-Density Hero Capability Quick-Scan Strip */
+    .cap-strip {
+      max-width: 920px;
+      margin: 14px auto 0;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-card);
+      overflow: hidden;
+      text-align: left;
+    }
+
+    .cap-item {
+      padding: 12px 14px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      transition: background 0.15s ease;
+    }
+
+    .cap-item:last-child {
+      border-right: none;
+    }
+
+    .cap-item:hover {
+      background: var(--bg-subtle);
+    }
+
+    .cap-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .cap-icon.blue { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); }
+    .cap-icon.green { background: var(--green-soft); color: var(--green); border: 1px solid var(--green-border); }
+    .cap-icon.purple { background: var(--purple-soft); color: var(--purple); border: 1px solid var(--purple-border); }
+    .cap-icon.amber { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-border); }
+
+    .cap-title {
+      font-size: 12.6px;
+      font-weight: 700;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    .cap-sub {
+      font-size: 11.4px;
+      color: var(--text-sec);
+      line-height: 1.38;
+      margin-top: 3px;
+    }
+
+    /* Section Headers */
+    section {
+      padding: 46px 0;
+    }
+
+    .sec-head {
+      margin-bottom: 22px;
+    }
+
+    .sec-tag {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 5px;
+    }
+
+    .sec-title {
+      font-size: clamp(22px, 2.8vw, 29px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+
+    .sec-desc {
+      font-size: 14.5px;
+      color: var(--text-sec);
+      max-width: 760px;
+    }
+
+    /* Interactive Workbench (Light Outer Frame + Authentic macOS Terminal Canvas) */
+    .workbench {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-xl);
+      overflow: hidden;
+      box-shadow: var(--shadow-elev);
+    }
+
+    .wb-titlebar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 11px 16px;
+      background: linear-gradient(180deg, #FFFFFF, #F1F5F9);
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+    }
+
+    .traffic-lights {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .tl {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+    }
+    .tl.red { background: #FF5F56; }
+    .tl.yellow { background: #FFBD2E; }
+    .tl.green { background: #27C93F; }
+
+    .wb-win-title {
+      font-size: 12.5px;
+      color: var(--text-sec);
+      font-weight: 600;
+      text-align: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .wb-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--green);
+      background: var(--green-soft);
+      border: 1px solid var(--green-border);
+      padding: 3px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .wb-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      padding: 10px 14px;
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .demo-tab {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-sec);
+      padding: 9px 12px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 650;
+      text-align: left;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .demo-tab:hover {
+      color: var(--text);
+      border-color: var(--accent-border);
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    }
+
+    .demo-tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+      box-shadow: 0 2px 10px rgba(37, 99, 235, 0.12);
+    }
+
+    .demo-tab-num {
+      font-family: var(--mono);
+      font-size: 10.8px;
+      font-weight: 700;
+      color: var(--accent);
+      display: block;
+      margin-bottom: 2px;
+    }
+
+    .wb-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 11px 16px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .wb-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      flex: 1;
+    }
+
+    .search-box {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      padding: 5px 11px;
+      min-width: 215px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .search-box:focus-within {
+      background: var(--bg-surface);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+    }
+
+    .search-box input {
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.3px;
+      width: 100%;
+    }
+
+    .chip-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-sec);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .chip-btn:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+      background: var(--bg-subtle);
+    }
+
+    .chip-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .chip-btn.action-green {
+      background: var(--green-soft);
+      border-color: var(--green-border);
+      color: var(--green);
+    }
+    .chip-btn.action-green:hover, .chip-btn.action-green.active {
+      background: #D1FAE5;
+      border-color: var(--green);
+    }
+
+    .chip-btn.action-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+    .chip-btn.action-amber:hover, .chip-btn.action-amber.active {
+      background: #FEF3C7;
+      border-color: var(--amber);
+    }
+
+    .chip-btn.action-red {
+      background: var(--red-soft);
+      border-color: var(--red-border);
+      color: var(--red);
+    }
+    .chip-btn.action-red:hover {
+      background: #FEE2E2;
+      border-color: var(--red);
+    }
+
+    .chip-btn.action-purple {
+      background: var(--purple-soft);
+      border-color: var(--purple-border);
+      color: var(--purple);
+    }
+    .chip-btn.action-purple:hover, .chip-btn.action-purple.active {
+      background: #EDE9FE;
+      border-color: var(--purple);
+    }
+
+    /* Authentic Crisp Slate-Ink Terminal Viewport */
+    .wb-screen {
+      padding: 18px 20px;
+      min-height: 345px;
+      background: var(--term-bg);
+      color: var(--term-text);
+      font-family: var(--mono);
+      font-size: 12.7px;
+      line-height: 1.65;
+    }
+
+    .term-cmd-line {
+      color: #F1F5F9;
+      margin-bottom: 11px;
+      word-break: break-all;
+    }
+
+    .hl-cmd { color: #7DD3FC; }
+    .hl-tool { color: #D8B4FE; font-weight: 600; }
+    .hl-arg { color: #BAE6FD; }
+    .hl-muted { color: #94A3B8; }
+    .hl-green { color: #6EE7B7; }
+    .hl-amber { color: #FCD34D; }
+    .hl-red { color: #FCA5A5; }
+
+    /* Hub 3-Step Pipeline Bar & Server Rows */
+    .hub-pipeline-bar {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .pipe-step {
+      text-align: left;
+      padding: 8px 11px;
+      border-radius: 7px;
+      background: var(--term-elev);
+      border: 1px solid var(--term-border);
+      color: var(--term-muted);
+      font-family: var(--sans);
+      font-size: 12px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+
+    .pipe-step:hover {
+      border-color: #475569;
+      color: #F8FAFC;
+    }
+
+    .pipe-step.active {
+      background: rgba(37, 99, 235, 0.24);
+      border-color: #60A5FA;
+      color: #FFFFFF;
+    }
+
+    .pipe-step-tag {
+      font-family: var(--mono);
+      font-size: 10.8px;
+      color: #7DD3FC;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 2px;
+    }
+
+    .hub-table {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin-bottom: 12px;
+    }
+
+    .hub-row {
+      display: grid;
+      grid-template-columns: 165px 195px 1fr;
+      gap: 10px;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .hub-row:hover {
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .hub-row.selected {
+      background: rgba(37, 99, 235, 0.22);
+      border-color: rgba(96, 165, 250, 0.55);
+    }
+
+    .schema-drawer {
+      background: var(--term-elev);
+      border: 1px solid var(--term-border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-top: 10px;
+      font-size: 12.2px;
+      color: #E2E8F0;
+      overflow-x: auto;
+    }
+
+    .call-result-box {
+      background: rgba(5, 150, 105, 0.13);
+      border: 1px solid rgba(52, 211, 153, 0.42);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-top: 10px;
+      font-size: 12.2px;
+      color: #ECFDF5;
+      overflow-x: auto;
+    }
+
+    /* PTY Timeline Progress */
+    .pty-timeline {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 14px;
+    }
+
+    .pty-step {
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: var(--term-elev);
+      border: 1px solid var(--term-border);
+      font-family: var(--sans);
+      font-size: 12px;
+      color: var(--term-muted);
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .pty-step.done {
+      border-color: rgba(52, 211, 153, 0.45);
+      background: rgba(5, 150, 105, 0.15);
+      color: #E2E8F0;
+    }
+
+    .pty-step.current {
+      border-color: #60A5FA;
+      background: rgba(37, 99, 235, 0.24);
+      color: #FFFFFF;
+    }
+
+    .leaf-box {
+      background: rgba(217, 119, 6, 0.18);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      border-radius: 7px;
+      padding: 8px 12px;
+      color: #FDE68A;
+      margin: 10px 0;
+      font-size: 12px;
+    }
+
+    /* Patch Split View */
+    .patch-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 10px;
+    }
+
+    .code-pane {
+      background: var(--term-elev);
+      border: 1px solid var(--term-border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      overflow-x: auto;
+    }
+
+    .code-pane-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--term-muted);
+      padding-bottom: 7px;
+      margin-bottom: 8px;
+      border-bottom: 1px solid var(--term-border);
+    }
+
+    .diff-del {
+      background: rgba(248, 81, 73, 0.18);
+      color: #FCA5A5;
+      padding: 2px 6px;
+      border-radius: 4px;
+      display: block;
+    }
+
+    .diff-add {
+      background: rgba(46, 160, 67, 0.22);
+      color: #6EE7B7;
+      padding: 2px 6px;
+      border-radius: 4px;
+      display: block;
+    }
+
+    .wb-footer-banner {
+      padding: 11px 18px;
+      background: var(--accent-soft);
+      border-top: 1px solid var(--accent-border);
+      font-family: var(--sans);
+      font-size: 12.8px;
+      font-weight: 550;
+      color: var(--accent-ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .wb-footer-metric {
+      font-family: var(--mono);
+      font-weight: 700;
+      color: var(--green);
+    }
+
+    /* Pain vs Solution Grid (Light Crisp Cards) */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+
+    .compare-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+    }
+
+    .compare-card:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+      transform: translateY(-1px);
+    }
+
+    .compare-title {
+      font-size: 15.5px;
+      font-weight: 750;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .pain-line {
+      font-size: 12.9px;
+      color: #991B1B;
+      background: var(--red-soft);
+      border-left: 3px solid var(--red);
+      padding: 8px 11px;
+      border-radius: 0 7px 7px 0;
+    }
+
+    .sol-line {
+      font-size: 13.1px;
+      color: #065F46;
+      background: var(--green-soft);
+      border-left: 3px solid var(--green);
+      padding: 8px 11px;
+      border-radius: 0 7px 7px 0;
+      flex: 1;
+    }
+
+    /* 12-Tool Flat Schema Explorer */
+    .tools-filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .tools-layout {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .tools-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+    }
+
+    .tool-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      cursor: pointer;
+      text-align: left;
+      box-shadow: var(--shadow-card);
+      transition: all 0.15s ease;
+    }
+
+    .tool-card:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+      transform: translateY(-1px);
+    }
+
+    .tool-card.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      box-shadow: 0 4px 16px rgba(37, 99, 235, 0.12);
+    }
+
+    .tool-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .tool-name {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 750;
+      color: var(--accent-ink);
+    }
+
+    .lane-badge {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+
+    .lane-fast {
+      background: var(--green-soft);
+      color: var(--green);
+      border: 1px solid var(--green-border);
+    }
+
+    .lane-slow {
+      background: var(--purple-soft);
+      color: var(--purple);
+      border: 1px solid var(--purple-border);
+    }
+
+    .tool-desc {
+      font-size: 12.3px;
+      color: var(--text-sec);
+      line-height: 1.45;
+    }
+
+    .tool-inspector {
+      background: var(--bg-surface);
+      border: 1px solid var(--accent-border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      position: sticky;
+      top: 78px;
+      box-shadow: var(--shadow-elev);
+    }
+
+    .inspector-code {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      background: var(--term-bg);
+      border: 1px solid var(--term-border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      color: var(--term-text);
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      margin: 12px 0;
+    }
+
+    /* Security Cards */
+    .sec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .sec-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+
+    .sec-card:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+    }
+
+    .sec-card h3 {
+      font-size: 14.5px;
+      font-weight: 750;
+      margin-bottom: 6px;
+      color: var(--text);
+    }
+
+    .sec-card p {
+      font-size: 12.8px;
+      color: var(--text-sec);
+    }
+
+    /* Bridge SVG Diagram inside Dark Terminal */
+    .bridge-diagram-wrap {
+      background: var(--term-elev);
+      border: 1px solid var(--term-border);
+      border-radius: 10px;
+      padding: 12px;
+      margin: 4px 0 12px;
+    }
+
+    .bridge-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      padding: 28px 0 38px;
+      margin-top: 20px;
+      color: var(--text-sec);
+      font-size: 13px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    .footer-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-weight: 600;
+    }
+
+    .footer-links a:hover {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: 22px;
+      right: 22px;
+      z-index: 100;
+      background: var(--text);
+      border: 1px solid #334155;
+      color: #6EE7B7;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 650;
+      box-shadow: 0 12px 30px rgba(15, 23, 42, 0.24);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @media (max-width: 880px) {
+      .nav-links { display: none; }
+      .metrics-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cap-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .cap-item:nth-child(2) { border-right: none; }
+      .cap-item:nth-child(1), .cap-item:nth-child(2) { border-bottom: 1px solid var(--border); }
+      .wb-tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hub-pipeline-bar { grid-template-columns: 1fr; }
+      .hub-row { grid-template-columns: 1fr; gap: 2px; }
+      .patch-grid { grid-template-columns: 1fr; }
+      .tools-layout { grid-template-columns: 1fr; }
+      .pty-timeline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 520px) {
+      .cap-strip { grid-template-columns: 1fr; }
+      .cap-item { border-right: none; border-bottom: 1px solid var(--border); }
+      .cap-item:last-child { border-bottom: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="dot-backdrop" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#top" class="brand">
+        <span class="brand-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"></path>
+          </svg>
+        </span>
+        <span>gemini-gravity</span>
+        <span class="version-pill">v0.2.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#demo" data-i18n="navDemo">交互演示</a>
+        <a href="#why" data-i18n="navWhy">痛点对比</a>
+        <a href="#tools" data-i18n="navTools">12 工具矩阵</a>
+        <a href="#security" data-i18n="navSec">安全架构</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language toggle">
+          <button type="button" class="lang-btn active" id="lang-zh">中文</button>
+          <button type="button" class="lang-btn" id="lang-en">EN</button>
+        </div>
+        <a class="gh-btn" href="https://github.com/zerovane/gemini-gravity" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span data-i18n="eyebrow">专为 Gemini for macOS 打造的零依赖 Go 原生宿主引擎</span>
+        </div>
+
+        <h1>
+          <span class="hero-grad" data-i18n="heroTitle">把云端飘着的 Gemini 拉回 Mac 本地重力场</span>
+        </h1>
+
+        <p class="hero-sub" data-i18n="heroSub">
+          一个 ~7 MB 静态 Go 二进制 + launchd 宿主守护进程，一次性打通 macOS 沙盒拦截、25 秒工具硬超时、长对话上下文压缩掉线、本地与远程 HTTP/SSE MCP 聚合以及 SHA-256 原子补丁回滚。
+        </p>
+
+        <div class="metrics-row">
+          <div class="metric-card">
+            <div class="metric-val">~7 MB</div>
+            <div class="metric-lbl" data-i18n="m1">零依赖纯 Go 单文件 (CGO=0)</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">&lt; 1 ms</div>
+            <div class="metric-lbl" data-i18n="m2">秒搜 300+ 本地与远程 MCP 工具</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">&gt; 25 s</div>
+            <div class="metric-lbl" data-i18n="m3">持久化真终端无感跨超时不断连</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-val">0% CPU</div>
+            <div class="metric-lbl" data-i18n="m4">空闲 &lt; 25 MB · 内核事件唤醒</div>
+          </div>
+        </div>
+
+        <!-- One-Click Copy Install Switcher -->
+        <div class="install-card">
+          <div class="install-header">
+            <div class="install-tabs" role="tablist">
+              <button type="button" class="install-tab active" data-install="source" data-i18n="tabSource">源码一键安装 (Go 1.23+)</button>
+              <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.2.0)</button>
+              <button type="button" class="install-tab" data-install="connect" data-i18n="tabConnect">接入客户端 &amp; 复用 Claude MCP</button>
+            </div>
+            <div class="arch-group" id="arch-switcher">
+              <button type="button" class="arch-btn active" data-arch="arm64">Apple Silicon (arm64)</button>
+              <button type="button" class="arch-btn" data-arch="amd64">Intel (amd64)</button>
+            </div>
+          </div>
+
+          <div class="install-body">
+            <div class="cmd-scroll" id="install-cmd-display"></div>
+            <button type="button" class="copy-btn" id="copy-install-btn">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="copy-install-label">复制命令</span>
+            </button>
+          </div>
+
+          <div class="install-meta">
+            <span id="install-hint"></span>
+            <span class="sha-text" id="install-sha"></span>
+          </div>
+        </div>
+
+        <!-- High-Density First-Screen Capability Quick-Scan Bar -->
+        <div class="cap-strip" aria-label="Core capabilities overview">
+          <div class="cap-item">
+            <span class="cap-icon blue" aria-hidden="true">⌘</span>
+            <div>
+              <div class="cap-title" data-i18n="cap1T">沙盒免弹窗宿主直通</div>
+              <div class="cap-sub" data-i18n="cap1D">launchd 守护 + 稳定签名，告别 status 126</div>
+            </div>
+          </div>
+          <div class="cap-item">
+            <span class="cap-icon green" aria-hidden="true">⚡</span>
+            <div>
+              <div class="cap-title" data-i18n="cap2T">本地 + 远程 MCP 总机</div>
+              <div class="cap-sub" data-i18n="cap2D">软链复用 ~/.claude.json，自动接管系统代理</div>
+            </div>
+          </div>
+          <div class="cap-item">
+            <span class="cap-icon amber" aria-hidden="true">▸_</span>
+            <div>
+              <div class="cap-title" data-i18n="cap3T">跨 25s 持久化真终端</div>
+              <div class="cap-sub" data-i18n="cap3D">10s 无感转后台 PTY，实时透视活跃子进程 PID</div>
+            </div>
+          </div>
+          <div class="cap-item">
+            <span class="cap-icon purple" aria-hidden="true">#</span>
+            <div>
+              <div class="cap-title" data-i18n="cap4T">指纹补丁 &amp; 秒级撤回</div>
+              <div class="cap-sub" data-i18n="cap4D">12 位 SHA-256 防误改，Myers Diff + 快照回滚</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Workbench -->
+    <section id="demo">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-tag">INTERACTIVE WORKBENCH</div>
+          <h2 class="sec-title" data-i18n="demoTitle">四大核心能力交互式终端演练</h2>
+          <p class="sec-desc" data-i18n="demoDesc">体验从 hub_list 秒搜、hub_schema 取参到 hub_call 调 GitHub 远程接口的三步闭环，或亲手模拟 31s 跨超时编译、过期指纹冲突拦截与长对话压缩防掉线切换。</p>
+        </div>
+
+        <div class="workbench">
+          <div class="wb-titlebar">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="tl red"></span>
+              <span class="tl yellow"></span>
+              <span class="tl green"></span>
+            </div>
+            <div class="wb-win-title">gemini-gravity — launchd host-bridge — zsh (120×40)</div>
+            <div class="wb-status-pill">
+              <span class="eyebrow-dot"></span>
+              <span id="wb-bridge-pill">v0.2.0 · 0% CPU · socket 0600</span>
+            </div>
+          </div>
+
+          <div class="wb-tabs" role="tablist">
+            <button type="button" class="demo-tab active" data-demo="hub">
+              <span class="demo-tab-num">01 · MCP HUB</span>
+              <span data-i18n="dTab1">&lt;1ms 本地 + 远程总机</span>
+            </button>
+            <button type="button" class="demo-tab" data-demo="pty">
+              <span class="demo-tab-num">02 · PERSISTENT PTY</span>
+              <span data-i18n="dTab2">突破 25 秒超时真终端</span>
+            </button>
+            <button type="button" class="demo-tab" data-demo="patch">
+              <span class="demo-tab-num">03 · ATOMIC PATCH</span>
+              <span data-i18n="dTab3">指纹校验补丁 &amp; 快照撤回</span>
+            </button>
+            <button type="button" class="demo-tab" data-demo="bridge">
+              <span class="demo-tab-num">04 · DUAL BRIDGE</span>
+              <span data-i18n="dTab4">长对话压缩防掉线双通道</span>
+            </button>
+          </div>
+
+          <div class="wb-toolbar" id="wb-toolbar"></div>
+          <div class="wb-screen" id="wb-screen"></div>
+          <div class="wb-footer-banner" id="wb-footer"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Before vs After -->
+    <section id="why">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-tag">BEFORE VS. AFTER</div>
+          <h2 class="sec-title" data-i18n="whyTitle">直击 Gemini for macOS 原生开发的六堵墙</h2>
+          <p class="sec-desc" data-i18n="whyDesc">无需公网内网穿透、无需 Docker 容器、无需 Node/Python 运行时，把原本脆弱的本地工具调用升级为工程级闭环。</p>
+        </div>
+        <div class="compare-grid" id="compare-grid"></div>
+      </div>
+    </section>
+
+    <!-- 12 Flat-Schema Tools -->
+    <section id="tools">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-tag">12 FLAT-SCHEMA TOOLS</div>
+          <h2 class="sec-title" data-i18n="toolsTitle">为什么严格收敛为 12 个扁平正交工具？</h2>
+          <p class="sec-desc" data-i18n="toolsDesc">把几十个深层嵌套 Schema 一股脑塞进上下文会拖慢推理并加速触发上下文压缩。gemini-gravity 顶层仅暴露 12 个极简工具，并将无限下游 MCP 收敛在按需拉取的总机之后。点击任一工具查看调用示例：</p>
+        </div>
+
+        <div class="tools-filter-bar" id="tools-filter-bar"></div>
+
+        <div class="tools-layout">
+          <div class="tools-grid" id="tools-grid"></div>
+          <div class="tool-inspector" id="tool-inspector"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Security & Architecture -->
+    <section id="security">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-tag">ZERO-TRUST HOST GUARD</div>
+          <h2 class="sec-title" data-i18n="secTitle">默认零信任的宿主机安全边界</h2>
+          <p class="sec-desc" data-i18n="secDesc">所有配置与缓存均收敛于 ~/.gemini-gravity (0700)，支持保存即热重载 (mtime)，在赋予原生开发能力的同时严守目录、凭据与审计红线。</p>
+        </div>
+        <div class="sec-grid" id="sec-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text);">gemini-gravity</strong> · <span data-i18n="footerNote">MIT 开源协议 · 独立社区开源项目（与 Google LLC 无隶属或背书关系）</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/zerovane/gemini-gravity" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/zerovane/gemini-gravity/releases/latest" target="_blank" rel="noopener noreferrer">Releases (v0.2.0)</a>
+        <a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (function () {
+      var I18N = {
+        zh: {
+          navDemo: "交互演示",
+          navWhy: "痛点对比",
+          navTools: "12 工具矩阵",
+          navSec: "安全架构",
+          eyebrow: "专为 Gemini for macOS 打造的零依赖 Go 原生宿主引擎",
+          heroTitle: "把云端飘着的 Gemini 拉回 Mac 本地重力场",
+          heroSub: "一个 ~7 MB 静态 Go 二进制 + launchd 宿主守护进程，一次性打通 macOS 沙盒拦截、25 秒工具硬超时、长对话上下文压缩掉线、本地与远程 HTTP/SSE MCP 聚合以及 SHA-256 原子补丁回滚。",
+          m1: "零依赖纯 Go 单文件 (CGO=0)",
+          m2: "秒搜 300+ 本地与远程 MCP 工具",
+          m3: "持久化真终端无感跨超时不断连",
+          m4: "空闲 < 25 MB · 内核事件唤醒",
+          tabSource: "源码一键安装 (Go 1.23+)",
+          tabRelease: "免 Go 预编译包 (v0.2.0)",
+          tabConnect: "接入客户端 & 复用 Claude MCP",
+          copyBtn: "复制命令",
+          copiedBtn: "✓ 已复制",
+          toastCopied: "命令已复制到剪贴板",
+          cap1T: "沙盒免弹窗宿主直通",
+          cap1D: "launchd 守护 + 稳定签名，告别 status 126",
+          cap2T: "本地 + 远程 MCP 总机",
+          cap2D: "软链复用 ~/.claude.json，自动接管系统代理",
+          cap3T: "跨 25s 持久化真终端",
+          cap3D: "10s 无感转后台 PTY，实时透视活跃子进程 PID",
+          cap4T: "指纹补丁 & 秒级撤回",
+          cap4D: "12 位 SHA-256 防误改，Myers Diff + 快照回滚",
+          demoTitle: "四大核心能力交互式终端演练",
+          demoDesc: "体验从 hub_list 秒搜、hub_schema 取参到 hub_call 调 GitHub 远程接口的三步闭环，或亲手模拟 31s 跨超时编译、过期指纹冲突拦截与长对话压缩防掉线切换。",
+          dTab1: "<1ms 本地 + 远程总机",
+          dTab2: "突破 25 秒超时真终端",
+          dTab3: "指纹校验补丁 & 快照撤回",
+          dTab4: "长对话压缩防掉线双通道",
+          whyTitle: "直击 Gemini for macOS 原生开发的六堵墙",
+          whyDesc: "无需公网内网穿透、无需 Docker 容器、无需 Node/Python 运行时，把原本脆弱的本地工具调用升级为工程级闭环。",
+          toolsTitle: "为什么严格收敛为 12 个扁平正交工具？",
+          toolsDesc: "把几十个深层嵌套 Schema 一股脑塞进上下文会拖慢推理并加速触发上下文压缩。gemini-gravity 顶层仅暴露 12 个极简工具，并将无限下游 MCP 收敛在按需拉取的总机之后。点击任一工具查看调用示例：",
+          secTitle: "默认零信任的宿主机安全边界",
+          secDesc: "所有配置与缓存均收敛于 ~/.gemini-gravity (0700)，支持保存即热重载 (mtime)，在赋予原生开发能力的同时严守目录、凭据与审计红线。",
+          footerNote: "MIT 开源协议 · 独立社区开源项目（与 Google LLC 无隶属或背书关系）"
+        },
+        en: {
+          navDemo: "Interactive Demo",
+          navWhy: "Before vs. After",
+          navTools: "12-Tool Surface",
+          navSec: "Zero-Trust Security",
+          eyebrow: "Zero-Dependency Go Native Host Engine for Gemini on macOS",
+          heroTitle: "Give Gemini for macOS Real Local Gravity",
+          heroSub: "One ~7 MB static Go binary + user-level launchd daemon that breaks past macOS App Sandbox blocks, the 25s tool timeout, context-compaction MCP drops, local & remote HTTP/SSE MCP sprawl, and blind file overwrites.",
+          m1: "Static pure-Go binary (CGO=0)",
+          m2: "Cached search across 300+ MCP tools",
+          m3: "Persistent PTYs past the 25s wall",
+          m4: "< 25 MB idle RAM, pure kernel wait",
+          tabSource: "Build from Source (Go 1.23+)",
+          tabRelease: "Prebuilt Bundle (v0.2.0)",
+          tabConnect: "Connect & Reuse ~/.claude.json",
+          copyBtn: "Copy",
+          copiedBtn: "✓ Copied",
+          toastCopied: "Copied command to clipboard",
+          cap1T: "Sandbox-Free Host Bridge",
+          cap1D: "launchd daemon + TCC signing ends status 126",
+          cap2T: "Local + Remote MCP Hub",
+          cap2D: "Symlink ~/.claude.json · auto macOS proxy",
+          cap3T: "Stateful PTY Past 25s Wall",
+          cap3D: "Promotes at 10s · live leaf-process PID/CPU",
+          cap4T: "Hash Patch & 1-Step Undo",
+          cap4D: "12-char SHA-256 guard · Myers diff & snapshots",
+          demoTitle: "Interactive macOS Terminal Workbench",
+          demoDesc: "Step through the 3-stage remote MCP flow (hub_list → hub_schema → hub_call live GitHub Release response), test a 31.4s build past the 25s wall, block stale SHA-256 overwrites, or toggle context compaction.",
+          dTab1: "<1ms Local + Remote Hub",
+          dTab2: "Persistent PTY Past 25s",
+          dTab3: "SHA-256 Patch & Undo",
+          dTab4: "Compaction-Proof Bridge",
+          whyTitle: "Six Engineering Walls in Gemini for macOS — Solved",
+          whyDesc: "No public tunnels, no Docker daemon, no Node/Python runtime tax. Upgrade fragile local tool calls into an atomic engineering loop.",
+          toolsTitle: "Why Strictly 12 Flat-Schema Tools?",
+          toolsDesc: "Dumping dozens of nested schemas into context hurts tool-picking accuracy and accelerates compaction. gemini-gravity exposes 12 orthogonal top-level tools and routes unlimited MCP servers on demand. Click any tool to inspect:",
+          secTitle: "Zero-Trust Host Security by Default",
+          secDesc: "All runtime state lives under ~/.gemini-gravity (0700) with automatic mtime hot-reload — full native speed without sacrificing path, credential, or audit boundaries.",
+          footerNote: "MIT License · Independent open-source project (not affiliated with Google LLC)"
+        }
+      };
+
+      var HUB_SERVERS = [
+        {
+          name: "github",
+          transport: "remote-http, connected",
+          isRemote: true,
+          count: 47,
+          tools: ["get_latest_release", "search_code", "list_pull_requests", "get_file_contents", "create_issue"],
+          toolName: "get_latest_release",
+          schema: '{\n  "server": "github",\n  "transport": "Streamable HTTP (2025-03-26 · scutil System Proxy · Shell ${GITHUB_TOKEN})",\n  "tool": "get_latest_release",\n  "inputSchema": {\n    "type": "object",\n    "required": ["owner", "repo"],\n    "properties": {\n      "owner": { "type": "string", "description": "Repository owner" },\n      "repo":  { "type": "string", "description": "Repository name" }\n    }\n  }\n}',
+          callArgs: '{"owner":"zerovane","repo":"gemini-gravity"}',
+          callMeta: "HTTP 200 OK · Streamable HTTP · Mcp-Session-Id: sess_9f3a2c · proxy: 127.0.0.1:7890 · 184 ms",
+          callResult: '{\n  "tag_name": "v0.2.0",\n  "name": "v0.2.0 — Unified Local & Remote HTTP/SSE MCP Hub",\n  "target_commitish": "main",\n  "published_at": "2026-12-27T04:34:44Z",\n  "assets": [\n    { "name": "gemini-gravity-v0.2.0-darwin-arm64.tar.gz", "size": 2645153 },\n    { "name": "gemini-gravity-v0.2.0-darwin-amd64.tar.gz", "size": 2831390 },\n    { "name": "checksums.txt", "size": 216 }\n  ]\n}'
+        },
+        {
+          name: "chrome-devtools",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 38,
+          tools: ["click", "evaluate_script", "take_snapshot", "list_network_requests", "navigate_page"],
+          toolName: "evaluate_script",
+          schema: '{\n  "server": "chrome-devtools",\n  "tool": "evaluate_script",\n  "inputSchema": { "type": "object", "required": ["function"], "properties": { "function": { "type": "string" } } }\n}',
+          callArgs: '{"function":"() => ({ title: document.title, ready: document.readyState })"}',
+          callMeta: "stdio lazy-spawned in 42 ms · idle TTL: 600s",
+          callResult: '{\n  "title": "gemini-gravity — Give Gemini for macOS Real Local Gravity",\n  "ready": "complete"\n}'
+        },
+        {
+          name: "dbx",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 22,
+          tools: ["dbx_query", "dbx_describe_table", "dbx_list_schemas", "dbx_explain"],
+          toolName: "dbx_query",
+          schema: '{\n  "server": "dbx",\n  "tool": "dbx_query",\n  "inputSchema": { "type": "object", "required": ["sql"], "properties": { "sql": { "type": "string" }, "limit": { "type": "integer" } } }\n}',
+          callArgs: '{"sql":"SELECT tool_name, p99_ms FROM telemetry ORDER BY p99_ms ASC LIMIT 3","limit":3}',
+          callMeta: "stdio connected · 19 ms query execution",
+          callResult: '[\n  { "tool_name": "hub_list", "p99_ms": 0.6 },\n  { "tool_name": "fs_tree", "p99_ms": 4.8 },\n  { "tool_name": "writer_patch", "p99_ms": 18.2 }\n]'
+        },
+        {
+          name: "rea",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 170,
+          tools: ["inspect_native_function", "resolve_call", "decompile_symbol", "xrefs_to"],
+          toolName: "inspect_native_function",
+          schema: '{\n  "server": "rea",\n  "tool": "inspect_native_function",\n  "inputSchema": { "type": "object", "required": ["symbol"], "properties": { "symbol": { "type": "string" } } }\n}',
+          callArgs: '{"symbol":"_openpty"}',
+          callMeta: "stdio connected · Mach-O arm64 symbol resolved in 14 ms",
+          callResult: '{\n  "symbol": "_openpty",\n  "library": "/usr/lib/libSystem.B.dylib",\n  "arch": "arm64e"\n}'
+        },
+        {
+          name: "playwright",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 21,
+          tools: ["browser_navigate", "browser_snapshot", "browser_click", "browser_console_messages"],
+          toolName: "browser_snapshot",
+          schema: '{\n  "server": "playwright",\n  "tool": "browser_snapshot",\n  "inputSchema": { "type": "object", "properties": {} }\n}',
+          callArgs: '{}',
+          callMeta: "stdio connected · accessibility tree captured in 38 ms",
+          callResult: '{\n  "landmark": "main",\n  "ConsoleErrors": 0,\n  "interactiveNodes": 28\n}'
+        },
+        {
+          name: "context7",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 2,
+          tools: ["resolve-library-id", "get-library-docs"],
+          toolName: "get-library-docs",
+          schema: '{\n  "server": "context7",\n  "tool": "get-library-docs",\n  "inputSchema": { "type": "object", "required": ["context7CompatibleLibraryID"] }\n}',
+          callArgs: '{"context7CompatibleLibraryID":"/modelcontextprotocol/specification"}',
+          callMeta: "stdio connected · specification snippet retrieved",
+          callResult: '{\n  "protocolVersion": "2025-03-26",\n  "transport": "Streamable HTTP with Mcp-Session-Id header"\n}'
+        },
+        {
+          name: "memory-kb",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 9,
+          tools: ["memory_read", "memory_search", "search_entities", "add_observations"],
+          toolName: "memory_search",
+          schema: '{\n  "server": "memory-kb",\n  "tool": "memory_search",\n  "inputSchema": { "type": "object", "required": ["query"], "properties": { "query": { "type": "string" } } }\n}',
+          callArgs: '{"query":"allowed_roots"}',
+          callMeta: "stdio connected · 2.1 ms local index hit",
+          callResult: '{\n  "matches": ["~/.gemini-gravity/config.json -> allowed_roots (EvalSymlinks enforced)"]\n}'
+        },
+        {
+          name: "sqlite-local",
+          transport: "stdio, idle",
+          isRemote: false,
+          count: 8,
+          tools: ["read_query", "list_tables", "describe_table"],
+          toolName: "list_tables",
+          schema: '{\n  "server": "sqlite-local",\n  "tool": "list_tables",\n  "inputSchema": { "type": "object", "properties": {} }\n}',
+          callArgs: '{}',
+          callMeta: "stdio connected · 1.2 ms",
+          callResult: '{ "tables": ["snapshots", "sessions", "tool_cache"] }'
+        }
+      ];
+
+      var COMPARE_DATA = [
+        {
+          titleZh: "macOS 沙盒拦截 (status 126)",
+          titleEn: "macOS App Sandbox (status 126)",
+          painZh: "原生子进程继承客户端沙盒限制，访问工程目录或开发者工具链频繁报 Operation not permitted。",
+          painEn: "Child MCP processes inherit App Sandbox restrictions and fail with Operation not permitted on dev paths.",
+          solZh: "极薄 stdio 垫片转发至用户态 launchd 守护进程；稳定代码签名让 TCC 跨版本记住目录授权。",
+          solEn: "Thin stdio shim bridges to a user-owned launchd daemon; stable code signing preserves macOS TCC grants."
+        },
+        {
+          titleZh: "~25 秒硬超时断头台",
+          titleEn: "~25s Hard Tool Timeout Wall",
+          painZh: "go test -race、前端打包或慢速 git 推送一旦超过 25 秒即被客户端强行掐断。",
+          painEn: "go test, npm builds, or slow git pushes get severed mid-flight at ~25 seconds.",
+          solZh: "快慢双车道调度：超过 10 秒无感晋升后台常驻 120×40 PTY，term_wait 增量续传日志并透视活跃子进程状态。",
+          solEn: "Commands over 10s auto-promote to persistent 120×40 PTYs; term_wait streams incremental cursors & live leaf PIDs."
+        },
+        {
+          titleZh: "长对话压缩导致 MCP 掉线",
+          titleEn: "Context Compaction Drops MCP",
+          painZh: "长对话触发上下文压缩后，自定义本地 MCP 工具从会话中静默消失，只能被迫新开对话。",
+          painEn: "After long-chat context compaction, custom MCP tools vanish until you abandon the thread.",
+          solZh: "内置 /tmp/gemini-gravity-<uid> (0700) 命名管道副通道，零弹窗无缝接力已有 PTY 会话与 MCP 总机。",
+          solEn: "Automatic 0700 kernel FIFO secondary bridge seamlessly continues active PTYs & MCP calls with zero popups."
+        },
+        {
+          titleZh: "多 MCP 冷启动与远程服务断层",
+          titleEn: "Local & Remote MCP Sprawl",
+          painZh: "直接挂载七八个 Node/Python MCP 冷启动耗时且吃内存；原生不支持远程 Streamable HTTP / SSE。",
+          painEn: "Mounting 8+ stdio servers cold-spawns runtimes; remote HTTP/SSE MCP servers aren't supported natively.",
+          solZh: "软链复用 ~/.claude.json：<1ms 磁盘缓存秒搜 300+ 工具，原生支持远程 HTTP/SSE、系统代理与终端变量继承。",
+          solEn: "Symlink ~/.claude.json once: <1ms cached search across 300+ local & remote HTTP/SSE tools + idle eviction."
+        },
+        {
+          titleZh: "整文件盲写与难以撤回",
+          titleEn: "Blind Full-File Overwrites",
+          painZh: "大文件全量覆盖极易漏行或覆盖并发改动，出错后缺乏轻量级精准回滚手段。",
+          painEn: "Full-file rewrites clobber concurrent edits and risk corrupting large source files.",
+          solZh: "fs_read 签发 12 位 SHA-256 指纹，writer_patch 执行多段原子替换 + Myers Diff，writer_revert 一键快照还原。",
+          solEn: "12-char SHA-256 file_hash verification, multi-hunk atomic rename writes, Myers diff, and 1-step snapshot undo."
+        },
+        {
+          titleZh: "ANSI 乱码刷屏与静默假死",
+          titleEn: "Noisy Logs & Silent Hangs",
+          painZh: "彩色控制符、\\r 进度条撑爆上下文窗口，Python 缓冲输出让模型误判进程卡死。",
+          painEn: "ANSI escapes and \\r progress bars flood tokens while buffered Python stdout looks hung.",
+          solZh: "2 MB 环形缓冲区自动剥离 ANSI/\\r、注入 PYTHONUNBUFFERED=1 与 PAGER=cat，单次响应严格限流 16 KB。",
+          solEn: "2 MB ring buffer strips ANSI/\\r, injects PYTHONUNBUFFERED=1 & PAGER=cat, and caps responses at 16 KB."
+        }
+      ];
+
+      var TOOLS = [
+        { name: "fs_tree", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "极速生成目录结构树，自动跳过 .git / node_modules 与构建产物（5s 缓存）。", en: "Compact directory tree skipping .git, node_modules, and build folders (5s cache).", cmd: 'ggrav call fs_tree \'{"path":"~/Projects/app","max_depth":3}\'' },
+        { name: "fs_search", cat: "explorer", lane: "Slow", hint: "readOnly", zh: "基于 ripgrep 的智能大小写全文检索，支持上下文行、隐藏配置与非法正则自动字面量降级。", en: "Ripgrep search with context_lines, smart-case, hidden configs, and automatic literal fallback.", cmd: 'ggrav call fs_search \'{"path":"~/Projects/app","query":"Mcp-Session-Id","context_lines":2}\'' },
+        { name: "fs_read", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "按行区间精准读取文件，返回行号与 12 位 SHA-256 file_hash（内置 10 MiB 与二进制保护）。", en: "1-indexed line-range reader returning numbered lines and 12-char SHA-256 file_hash.", cmd: 'ggrav call fs_read \'{"path":"~/Projects/app/internal/router.go","start_line":1,"end_line":80}\'' },
+        { name: "git_status_diff", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "一站式获取 git status --short 及工作区 / 暂存区 / stat_only / 单文件 target 差异。", en: "Concise git status --short plus working-tree, --cached, stat_only, or single-file target diff.", cmd: 'ggrav call git_status_diff \'{"path":"~/Projects/app","stat_only":true}\'' },
+        { name: "writer_patch", cat: "writer", lane: "Fast", hint: "Write", zh: "校验 file_hash 后执行单处或多段 (edits_json) 原子补丁，保留换行符与权限并生成快照与 Myers Diff。", en: "Hash-verified atomic single or multi-hunk (edits_json) patch with CRLF preservation, snapshot & Myers diff.", cmd: 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","old_text":"18 * time.Second","new_text":"resolveTimeout(override, 18*time.Second)"}\'' },
+        { name: "writer_revert", cat: "writer", lane: "Fast", hint: "Write", zh: "传入 snapshot_id 秒级无损还原文件字节；不传参数时直接列出最近可回滚的历史快照清单。", en: "Instant byte-exact rollback by snapshot_id, or omit snapshot_id to list recent snapshots.", cmd: 'ggrav call writer_revert \'{"snapshot_id":"snap_179834_f4dbb4"}\'' },
+        { name: "term_run", cat: "pty", lane: "Slow", hint: "Exec", zh: "在 120×40 真 PTY 中运行命令（自动加载 nvm/pyenv/Homebrew PATH），超 10 秒无感转入后台常驻。", en: "Run commands in a 120×40 macOS PTY (auto-loads nvm/pyenv/Homebrew); promotes to background after 10s.", cmd: 'ggrav call term_run \'{"command":"go test -race ./...","cwd":"~/Projects/app"}\'' },
+        { name: "term_wait", cat: "pty", lane: "Slow", hint: "readOnly", zh: "基于 cursor 增量拉取后台 PTY 新输出（最长等待 18s），静默超时自动附带活跃子进程 PID/CPU/内存快照。", en: "Incremental cursor polling (up to 18s) with live leaf-process PID/CPU/RAM diagnostics on silent waits.", cmd: 'ggrav call term_wait \'{"session_id":"pty_4","cursor":1420,"wait_seconds":15}\'' },
+        { name: "term_input", cat: "pty", lane: "Fast", hint: "Exec", zh: "向运行中的 PTY 发送交互输入、CTRL_C 中断信号或 STOP（连根清理整个 -PGID 子进程树）。", en: "Send stdin text, CTRL_C, or STOP (cleanly terminates the entire -PGID process group).", cmd: 'ggrav call term_input \'{"session_id":"pty_4","signal":"CTRL_C"}\'' },
+        { name: "hub_list", cat: "hub", lane: "Fast", hint: "readOnly", zh: "<1ms 从本地缓存浏览或按关键词检索全部本地 stdio 与远程 HTTP/SSE 下游 MCP 工具。", en: "Browse or keyword-search all cached local stdio & remote HTTP/SSE MCP tools in <1ms.", cmd: 'ggrav call hub_list \'{"query":"release"}\'' },
+        { name: "hub_schema", cat: "hub", lane: "Fast", hint: "readOnly", zh: "仅在确定调用目标后按需拉取单个 server.tool 的完整 JSON Schema，保持上下文极致干净。", en: "Fetch the full JSON inputSchema on demand for a single server.tool without polluting context.", cmd: 'ggrav call hub_schema \'{"server":"github","tool":"get_latest_release"}\'' },
+        { name: "hub_call", cat: "hub", lane: "Slow", hint: "Exec", zh: "调用本地或远程 MCP 工具：支持按需懒连接、Mcp-Session-Id 404 自愈重连、错误栈透传与空闲自动回收。", en: "Invoke local stdio or remote HTTP/SSE MCP tools with lazy connect, 404 session self-heal & idle reaping.", cmd: 'ggrav call hub_call \'{"server":"github","tool":"get_latest_release","arguments":{"owner":"zerovane","repo":"gemini-gravity"}}\'' }
+      ];
+
+      var SEC_CARDS = [
+        {
+          zhT: "符号链接穿透根目录校验",
+          enT: "Symlink-Resolved Root Guard",
+          zhD: "所有路径强制经过 EvalSymlinks 解析（含尚未创建的末级文件），Unix Socket 与 FIFO 双通道严格限制在 allowed_roots 内。",
+          enD: "Every path passes through EvalSymlinks (including missing leaf targets) and is strictly confined to allowed_roots."
+        },
+        {
+          zhT: "敏感凭据文件默认屏蔽",
+          enT: "Sensitive Credential Shield",
+          zhD: "默认拦截 .env*、.ssh、.aws、.gnupg、*.pem、*.key、id_rsa 与 id_ed25519 等高危密钥读取或改写。",
+          enD: "Blocks .env*, .ssh, .aws, .gnupg, *.pem, *.key, id_rsa, and id_ed25519 by default before touching disk."
+        },
+        {
+          zhT: "高危破坏性命令硬拦截",
+          enT: "Destructive Command Denylist",
+          zhD: "策略层直接拒绝 sudo、rm -rf /、git push --force、curl | sh、mkfs 与 dd if= 等高危指令。",
+          enD: "Policy guard rejects sudo, rm -rf /, git push --force, curl | sh, mkfs, and dd if= prior to PTY spawn."
+        },
+        {
+          zhT: "tmux 级 0700 命名管道防劫持",
+          enT: "tmux-Grade 0700 FIFO Hardening",
+          zhD: "/tmp/gemini-gravity-<uid> 强制执行 Lstat 非软链校验、当前 UID 所有权校验与 0700 权限隔离。",
+          enD: "/tmp/gemini-gravity-<uid> enforces Lstat non-symlink checks, strict current-UID ownership, and 0700 mode."
+        },
+        {
+          zhT: "自动脱敏与 10 MiB 轮转审计日志",
+          enT: "Redacted 10 MiB Audit Log",
+          zhD: "audit.jsonl 自动掩码 Bearer Token、API Key、ghp_* / github_pat_* 与 URL 凭据，满 10 MiB 自动轮转；跨域重定向自动剥离认证头。",
+          enD: "audit.jsonl masks Bearer tokens, API keys, and GitHub PATs with 10 MiB rotation; cross-host redirects strip auth headers."
+        }
+      ];
+
+      var state = {
+        lang: "zh",
+        installTab: "source",
+        arch: "arm64",
+        demoTab: "hub",
+        hubQuery: "",
+        hubStep: 3,
+        hubTimer: null,
+        selectedServer: "github",
+        ptyPreset: "gotest",
+        ptyStage: 3,
+        ptyTimer: null,
+        patchMode: "patched",
+        compacted: false,
+        toolCategory: "all",
+        selectedTool: "hub_call"
+      };
+
+      try {
+        var savedLang = window.localStorage.getItem("ggrav_lang");
+        if (savedLang === "zh" || savedLang === "en") {
+          state.lang = savedLang;
+        }
+      } catch (e) {}
+
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function showToast(msg) {
+        var t = document.getElementById("toast");
+        if (!t) return;
+        t.textContent = msg;
+        t.classList.add("show");
+        if (t._timer) clearTimeout(t._timer);
+        t._timer = setTimeout(function () {
+          t.classList.remove("show");
+        }, 1800);
+      }
+
+      function copyText(text, btnEl, labelEl) {
+        var done = function () {
+          var dict = I18N[state.lang];
+          showToast(dict.toastCopied);
+          if (btnEl) {
+            btnEl.classList.add("copied");
+            if (labelEl) labelEl.textContent = dict.copiedBtn;
+            setTimeout(function () {
+              btnEl.classList.remove("copied");
+              if (labelEl) labelEl.textContent = dict.copyBtn;
+            }, 1600);
+          }
+        };
+
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done).catch(function () {
+              fallbackCopy(text, done);
+            });
+            return;
+          }
+        } catch (e) {}
+        fallbackCopy(text, done);
+      }
+
+      function fallbackCopy(text, cb) {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(ta);
+        cb();
+      }
+
+      function getInstallPayload() {
+        var isZh = state.lang === "zh";
+        if (state.installTab === "source") {
+          return {
+            raw: "git clone https://github.com/zerovane/gemini-gravity.git\ncd gemini-gravity\n./scripts/install.sh",
+            hint: isZh
+              ? "自动编译安装 ~/.local/bin/gemini-gravity (ggrav)、完成稳定签名、注册 launchd 守护进程并执行 ggrav doctor。"
+              : "Builds ~/.local/bin/gemini-gravity (ggrav), signs binary for stable TCC grants, loads launchd daemon & runs ggrav doctor.",
+            sha: "Go 1.23+ · CGO_ENABLED=0 · macOS arm64 / amd64"
+          };
+        }
+        if (state.installTab === "release") {
+          var isArm = state.arch === "arm64";
+          var pkg = isArm ? "gemini-gravity-v0.2.0-darwin-arm64" : "gemini-gravity-v0.2.0-darwin-amd64";
+          var sha = isArm
+            ? "sha256: 05075a2deed0b4add83726937f59e57da0124cb22a2bcb0d8804a79bf96251d0"
+            : "sha256: 8dfdc125945ae7d3ae18ed3298170fe499c1a443d3318bf417083973ada37f98";
+          return {
+            raw: "curl -fsSL https://github.com/zerovane/gemini-gravity/releases/download/v0.2.0/" + pkg + ".tar.gz | tar -xz\n./" + pkg + "/Install-Gemini-Gravity.command",
+            hint: isZh
+              ? "无需安装 Go 环境；也可直接从 Releases 下载压缩包双击 Install-Gemini-Gravity.command 完成安装。"
+              : "No Go toolchain needed; or download the tarball from Releases and double-click Install-Gemini-Gravity.command.",
+            sha: sha
+          };
+        }
+        return {
+          raw: "# 1) Gemini Settings -> Connectors -> Custom Apps -> Local MCP\n~/.local/bin/gemini-gravity --transport stdio\n\n# 2) Reuse existing Claude Code / Cursor local & remote MCP servers\nln -sf ~/.claude.json ~/.gemini-gravity/mcp.json && ggrav reload",
+          hint: isZh
+            ? "同时可在 Gemini Settings -> Skills 导入 skills/gemini-gravity/SKILL.md 开启完整闭环工作流。"
+            : "Also import skills/gemini-gravity/SKILL.md in Gemini Settings -> Skills for the full atomic workflow.",
+          sha: "Hot-reloads config.json & mcp.json on mtime change"
+        };
+      }
+
+      function renderInstall() {
+        var data = getInstallPayload();
+        var disp = document.getElementById("install-cmd-display");
+        var lines = data.raw.split("\n");
+        var html = lines.map(function (ln, idx) {
+          if (ln.indexOf("#") === 0) {
+            return '<span class="hl-muted">' + esc(ln) + "</span>";
+          }
+          if (!ln.trim()) return "";
+          var caret = idx === lines.length - 1 ? '<span class="term-caret" aria-hidden="true"></span>' : "";
+          return '<span class="cmd-prompt">$</span>' + esc(ln) + caret;
+        }).join("\n");
+        disp.innerHTML = html;
+        document.getElementById("install-hint").textContent = data.hint;
+        document.getElementById("install-sha").textContent = data.sha;
+        document.getElementById("copy-install-label").textContent = I18N[state.lang].copyBtn;
+
+        var archGroup = document.getElementById("arch-switcher");
+        if (state.installTab === "release") {
+          archGroup.classList.add("visible");
+        } else {
+          archGroup.classList.remove("visible");
+        }
+
+        document.querySelectorAll(".install-tab").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-install") === state.installTab);
+        });
+        document.querySelectorAll(".arch-btn").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-arch") === state.arch);
+        });
+      }
+
+      /* Workbench Timers */
+      function stopTimers() {
+        if (state.ptyTimer) {
+          clearInterval(state.ptyTimer);
+          state.ptyTimer = null;
+        }
+        if (state.hubTimer) {
+          clearInterval(state.hubTimer);
+          state.hubTimer = null;
+        }
+      }
+
+      function renderWorkbench() {
+        var isZh = state.lang === "zh";
+        document.querySelectorAll(".demo-tab").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-demo") === state.demoTab);
+        });
+
+        var pill = document.getElementById("wb-bridge-pill");
+        pill.textContent = (state.demoTab === "bridge" && state.compacted)
+          ? "fallback · FIFO 0700"
+          : "v0.2.0 · 0% CPU · socket 0600";
+
+        if (state.demoTab === "hub") renderHubDemo(isZh);
+        else if (state.demoTab === "pty") renderPtyDemo(isZh);
+        else if (state.demoTab === "patch") renderPatchDemo(isZh);
+        else renderBridgeDemo(isZh);
+      }
+
+      /* Tab 01: 3-Step Remote & Local MCP Hub Pipeline (hub_list -> hub_schema -> hub_call) */
+      function renderHubDemo(isZh) {
+        var tb = document.getElementById("wb-toolbar");
+        var ph = isZh ? "搜索 317 个工具 (如 release, dbx, script)..." : "Filter 317 tools (e.g. release, dbx, script)...";
+        tb.innerHTML =
+          '<div class="wb-controls">' +
+            '<label class="search-box">' +
+              '<span style="color:var(--text-muted);font-size:12px;">🔍</span>' +
+              '<input type="text" id="hub-search-input" value="' + esc(state.hubQuery) + '" placeholder="' + esc(ph) + '" aria-label="Search MCP tools">' +
+            '</label>' +
+            '<button type="button" class="chip-btn ' + (state.selectedServer === "github" && state.hubQuery === "" ? "active" : "") + '" data-hubpreset="github">' + (isZh ? "GitHub 远程 HTTP" : "GitHub Remote HTTP") + '</button>' +
+            '<button type="button" class="chip-btn ' + (state.selectedServer === "dbx" ? "active" : "") + '" data-hubpreset="dbx">dbx (SQL)</button>' +
+            '<button type="button" class="chip-btn ' + (state.selectedServer === "chrome-devtools" ? "active" : "") + '" data-hubpreset="chrome-devtools">chrome-devtools</button>' +
+            '<button type="button" class="chip-btn action-green" id="hub-replay-btn">' + (isZh ? "▶ 演练三步远程调用" : "▶ Play 3-Step Call") + '</button>' +
+          '</div>';
+
+        var input = document.getElementById("hub-search-input");
+        input.addEventListener("input", function (e) {
+          stopTimers();
+          state.hubQuery = e.target.value;
+          renderHubScreen(isZh);
+        });
+
+        tb.querySelectorAll("[data-hubpreset]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            stopTimers();
+            state.selectedServer = b.getAttribute("data-hubpreset");
+            state.hubQuery = "";
+            state.hubStep = 3;
+            renderHubDemo(isZh);
+          });
+        });
+
+        document.getElementById("hub-replay-btn").addEventListener("click", function () {
+          stopTimers();
+          state.selectedServer = "github";
+          state.hubQuery = "release";
+          state.hubStep = 1;
+          var inp = document.getElementById("hub-search-input");
+          if (inp) inp.value = "release";
+          renderHubScreen(isZh);
+          state.hubTimer = setInterval(function () {
+            if (state.hubStep < 3) {
+              state.hubStep += 1;
+              renderHubScreen(isZh);
+            } else {
+              stopTimers();
+            }
+          }, 950);
+        });
+
+        renderHubScreen(isZh);
+      }
+
+      function renderHubScreen(isZh) {
+        var q = state.hubQuery.trim().toLowerCase();
+        var matched = HUB_SERVERS.filter(function (s) {
+          if (!q) return true;
+          if (s.name.toLowerCase().indexOf(q) !== -1 || s.transport.toLowerCase().indexOf(q) !== -1) return true;
+          return s.tools.some(function (t) { return t.toLowerCase().indexOf(q) !== -1; });
+        });
+
+        var totalTools = matched.reduce(function (acc, s) { return acc + s.count; }, 0);
+        var activeSrv = matched.find(function (s) { return s.name === state.selectedServer; }) || matched[0] || HUB_SERVERS[0];
+        var argStr = q ? '{"query":"' + esc(state.hubQuery.trim()) + '"}' : "{}";
+
+        var pipeHtml =
+          '<div class="hub-pipeline-bar">' +
+            '<button type="button" class="pipe-step ' + (state.hubStep === 1 ? "active" : "") + '" data-hstep="1">' +
+              '<div class="pipe-step-tag"><span>STEP 1 · hub_list</span><span>0.6 ms</span></div>' +
+              '<div>' + (isZh ? "本地磁盘缓存秒级检索目标工具" : "Sub-ms disk cache lookup") + '</div>' +
+            '</button>' +
+            '<button type="button" class="pipe-step ' + (state.hubStep === 2 ? "active" : "") + '" data-hstep="2">' +
+              '<div class="pipe-step-tag"><span>STEP 2 · hub_schema</span><span>0.4 ms</span></div>' +
+              '<div>' + (isZh ? "仅按需提取单个接口参数定义" : "Fetch single inputSchema on demand") + '</div>' +
+            '</button>' +
+            '<button type="button" class="pipe-step ' + (state.hubStep === 3 ? "active" : "") + '" data-hstep="3">' +
+              '<div class="pipe-step-tag"><span>STEP 3 · hub_call</span><span>' + (activeSrv.isRemote ? "HTTP 200" : "stdio") + '</span></div>' +
+              '<div>' + (isZh ? "跨系统代理调用接口并返回真实 JSON" : "Invoke remote/local tool & return JSON") + '</div>' +
+            '</button>' +
+          '</div>';
+
+        var displayList = q ? matched : matched.slice(0, 4);
+        var hiddenCount = q ? 0 : Math.max(0, matched.length - 4);
+
+        var rowsHtml = displayList.length === 0
+          ? '<div class="hl-muted" style="padding: 8px 0;">' + (isZh ? "未匹配到工具，请尝试搜索 release、dbx、click 或 native。" : "No matching tools. Try release, dbx, click, or native.") + "</div>"
+          : displayList.map(function (s) {
+              var isSel = activeSrv && s.name === activeSrv.name;
+              var trColor = s.isRemote ? "hl-green" : "hl-cmd";
+              var more = Math.max(0, s.count - 3);
+              return (
+                '<div class="hub-row ' + (isSel ? "selected" : "") + '" data-srv="' + esc(s.name) + '">' +
+                  '<span style="color:' + (s.isRemote ? "#7DD3FC" : "#E2E8F0") + ';font-weight:' + (s.isRemote ? "700" : "500") + '">- ' + esc(s.name) + "</span>" +
+                  '<span class="' + trColor + '">[' + esc(s.transport) + "]</span>" +
+                  '<span class="hl-muted">' + s.count + " tools: <span style=\"color:#F8FAFC\">" + esc(s.tools.slice(0, 3).join(", ")) + "</span>" + (more > 0 ? " (+" + more + ")" : "") + "</span>" +
+                "</div>"
+              );
+            }).join("") +
+            (hiddenCount > 0
+              ? '<div class="hl-muted" style="font-size:11.8px;padding:2px 10px;">' + (isZh ? "+ 其余 " + hiddenCount + " 个本地服务已折叠（共 8 个服务 / 317 个缓存工具，输入关键词可全局秒搜）" : "+ " + hiddenCount + " more cached servers (8 servers / 317 cached tools total; type above to filter all)") + "</div>"
+              : "");
+
+        var step2Html = "";
+        if (state.hubStep >= 2 && activeSrv) {
+          step2Html =
+            '<div class="schema-drawer">' +
+              '<div class="term-cmd-line" style="margin-bottom:4px;"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">hub_schema</span> <span class="hl-arg">\'{"server":"' + esc(activeSrv.name) + '","tool":"' + esc(activeSrv.toolName) + '"}\'</span></div>' +
+              '<pre style="white-space:pre-wrap;color:#CBD5E1;">' + esc(activeSrv.schema) + "</pre>" +
+            "</div>";
+        }
+
+        var step3Html = "";
+        if (state.hubStep >= 3 && activeSrv) {
+          step3Html =
+            '<div class="call-result-box">' +
+              '<div class="term-cmd-line" style="margin-bottom:4px;"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">hub_call</span> <span class="hl-arg">\'{"server":"' + esc(activeSrv.name) + '","tool":"' + esc(activeSrv.toolName) + '","arguments":' + esc(activeSrv.callArgs) + '}\'</span><span class="term-caret" aria-hidden="true"></span></div>' +
+              '<div class="hl-green" style="font-size:11.6px;margin-bottom:5px;">✓ ' + esc(activeSrv.callMeta) + "</div>" +
+              '<pre style="white-space:pre-wrap;color:#F0FDF4;">' + esc(activeSrv.callResult) + "</pre>" +
+            "</div>";
+        }
+
+        var caretStep1 = state.hubStep === 1 ? '<span class="term-caret" aria-hidden="true"></span>' : "";
+        var screen = document.getElementById("wb-screen");
+        screen.innerHTML =
+          pipeHtml +
+          '<div class="term-cmd-line"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">hub_list</span> <span class="hl-arg">\'' + argStr + '\'</span>' + caretStep1 + ' <span class="hl-green" style="font-size:11.8px;">(' + matched.length + ' servers · ' + totalTools + ' tools · 0.6 ms)</span></div>' +
+          '<div class="hub-table">' + rowsHtml + "</div>" +
+          step2Html +
+          step3Html;
+
+        screen.querySelectorAll("[data-hstep]").forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            stopTimers();
+            state.hubStep = parseInt(btn.getAttribute("data-hstep"), 10);
+            renderHubScreen(isZh);
+          });
+        });
+
+        screen.querySelectorAll("[data-srv]").forEach(function (row) {
+          row.addEventListener("click", function () {
+            stopTimers();
+            state.selectedServer = row.getAttribute("data-srv");
+            renderHubDemo(isZh);
+          });
+        });
+
+        document.getElementById("wb-footer").innerHTML =
+          "<span>" + (isZh
+            ? "⚡ 点击任意服务行或步骤卡片即可切换实战链路 · Streamable HTTP + SSE 自动协商 · 自动读取 macOS 系统代理与终端 ${GITHUB_TOKEN}"
+            : "⚡ Click any server row or step card above · Streamable HTTP + SSE auto-negotiation · macOS System Proxy & shell ${GITHUB_TOKEN} inherited") + "</span>" +
+          '<span class="wb-footer-metric">0.6 ms Lookup → Live HTTP 200</span>';
+      }
+
+      function renderPtyDemo(isZh) {
+        var presets = {
+          gotest: { cmd: "go test -race ./...", leaf: 'pid=48210  cpu=84.2%  mem=62.4MB  elapsed=00:26  cmd="go test -race ./..."', done: "PASS  ok   app/internal/engine   31.42s" },
+          gitpush: { cmd: "git push origin main", leaf: 'pid=51904  cpu=0.4%   mem=19.8MB  elapsed=00:27  cmd="git-remote-https origin"', done: "To https://github.com/zerovane/gemini-gravity.git  a41def4..c90e12b  main -> main (29.8s)" },
+          pytrain: { cmd: "python3 scripts/eval_bench.py", leaf: 'pid=53012  cpu=96.5%  mem=148.0MB elapsed=00:26  cmd="python3 scripts/eval_bench.py"', done: "[PYTHONUNBUFFERED=1] Evaluated 1,200 cases in 33.10s — accuracy 99.4%" }
+        };
+        var cur = presets[state.ptyPreset] || presets.gotest;
+
+        var tb = document.getElementById("wb-toolbar");
+        tb.innerHTML =
+          '<div class="wb-controls">' +
+            '<button type="button" class="chip-btn ' + (state.ptyPreset === "gotest" ? "active" : "") + '" data-ptyp="gotest">go test -race (31.4s)</button>' +
+            '<button type="button" class="chip-btn ' + (state.ptyPreset === "gitpush" ? "active" : "") + '" data-ptyp="gitpush">git push (29.8s)</button>' +
+            '<button type="button" class="chip-btn ' + (state.ptyPreset === "pytrain" ? "active" : "") + '" data-ptyp="pytrain">python3 bench (33.1s)</button>' +
+            '<button type="button" class="chip-btn action-green" id="pty-play-btn">' + (isZh ? "▶ 动态播放全流程" : "▶ Replay Lifecycle") + '</button>' +
+            '<button type="button" class="chip-btn action-red" id="pty-stop-btn">CTRL_C (-PGID)</button>' +
+          '</div>';
+
+        tb.querySelectorAll("[data-ptyp]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            stopTimers();
+            state.ptyPreset = b.getAttribute("data-ptyp");
+            state.ptyStage = 3;
+            renderPtyDemo(isZh);
+          });
+        });
+
+        document.getElementById("pty-play-btn").addEventListener("click", function () {
+          stopTimers();
+          state.ptyStage = 0;
+          renderPtyScreen(isZh, cur);
+          state.ptyTimer = setInterval(function () {
+            if (state.ptyStage < 3) {
+              state.ptyStage += 1;
+              renderPtyScreen(isZh, cur);
+            } else {
+              stopTimers();
+            }
+          }, 950);
+        });
+
+        document.getElementById("pty-stop-btn").addEventListener("click", function () {
+          stopTimers();
+          state.ptyStage = -1;
+          renderPtyScreen(isZh, cur);
+        });
+
+        renderPtyScreen(isZh, cur);
+      }
+
+      function renderPtyScreen(isZh, cur) {
+        var st = state.ptyStage;
+        var steps = [
+          { idx: 0, t: "0s – 10s", zh: "1. 同步快车道运行", en: "1. Sync Window (0-10s)" },
+          { idx: 1, t: "10.0s", zh: "2. 无感晋升后台 PTY", en: "2. Auto-Promote at 10s" },
+          { idx: 2, t: "26.0s (>25s!)", zh: "3. 跨过 25s 透视子进程", en: "3. Past 25s + Leaf PID" },
+          { idx: 3, t: "31.4s", zh: "4. 完整跑通增量收尾", en: "4. Clean Exit (exit 0)" }
+        ];
+
+        var stepsHtml = steps.map(function (s) {
+          var cls = "pty-step";
+          if (st === s.idx) cls += " current";
+          else if (st > s.idx) cls += " done";
+          return '<button type="button" class="' + cls + '" data-ptystep="' + s.idx + '"><div class="hl-cmd" style="font-family:var(--mono);font-size:11px;">' + s.t + "</div><div>" + (isZh ? s.zh : s.en) + "</div></button>";
+        }).join("");
+
+        var logs = '<div class="term-cmd-line"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">term_run</span> <span class="hl-arg">\'{"command":"' + esc(cur.cmd) + '","cwd":"~/Projects/app"}\'</span><span class="term-caret" aria-hidden="true"></span></div>';
+
+        if (st === -1) {
+          logs +=
+            '<div class="term-cmd-line"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">term_input</span> <span class="hl-arg">\'{"session_id":"pty_4","signal":"CTRL_C"}\'</span></div>' +
+            '<div class="hl-red">✗ Sent SIGINT to process group -48210 (session_id: pty_4 | status: interrupted | zero orphan processes)</div>';
+        } else {
+          if (st >= 0) {
+            logs += '<div class="hl-muted">[00:00 → 00:10] 120×40 PTY spawned · PAGER=cat · PYTHONUNBUFFERED=1 · nvm/pyenv/Homebrew PATH loaded</div>';
+          }
+          if (st >= 1) {
+            logs += '<div style="color:#D8B4FE;margin-top:6px;">session_id: pty_4 | status: running | cursor: 1420  ' +
+              (isZh ? "↳ 已超 10s，无感晋升后台常驻会话（避开 25s 客户端超时）" : "↳ Auto-promoted to background PTY at 10s (bypasses 25s client timeout)") + "</div>";
+          }
+          if (st >= 2) {
+            logs +=
+              '<div class="term-cmd-line" style="margin-top:10px;margin-bottom:6px;"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">term_wait</span> <span class="hl-arg">\'{"session_id":"pty_4","cursor":1420,"wait_seconds":15}\'</span></div>' +
+              '<div class="leaf-box">[active leaf @ 26s &gt; 25s wall] ' + esc(cur.leaf) + "</div>";
+          }
+          if (st >= 3) {
+            logs += '<div class="hl-green" style="font-weight:600;margin-top:8px;">✓ ' + esc(cur.done) + ' <span class="hl-muted" style="font-weight:400;">(session_id: pty_4 | status: exited | exit_code: 0 | cursor: 4892)</span></div>';
+          }
+        }
+
+        var screen = document.getElementById("wb-screen");
+        screen.innerHTML = '<div class="pty-timeline">' + stepsHtml + "</div>" + logs;
+
+        screen.querySelectorAll("[data-ptystep]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            stopTimers();
+            state.ptyStage = parseInt(b.getAttribute("data-ptystep"), 10);
+            renderPtyScreen(isZh, cur);
+          });
+        });
+
+        document.getElementById("wb-footer").innerHTML =
+          "<span>" + (isZh
+            ? "✓ 点击上方任意时间节点可直接检视各阶段输出 · 2 MB 环形缓冲自动剥离 ANSI 乱码与 \\r 进度条"
+            : "✓ Click any timeline stage above to inspect · 2 MB ring buffer strips ANSI escapes & \\r progress bars") + "</span>" +
+          '<span class="wb-footer-metric">120×40 Stateful PTY</span>';
+      }
+
+      function renderPatchDemo(isZh) {
+        var tb = document.getElementById("wb-toolbar");
+        tb.innerHTML =
+          '<div class="wb-controls">' +
+            '<button type="button" class="chip-btn action-green ' + (state.patchMode === "patched" ? "active" : "") + '" id="btn-patch-apply">' + (isZh ? "1. 应用指纹原子补丁" : "1. Apply Hash-Verified Patch") + '</button>' +
+            '<button type="button" class="chip-btn action-amber ' + (state.patchMode === "conflict" ? "active" : "") + '" id="btn-patch-conflict">' + (isZh ? "2. 模拟过期 file_hash 冲突" : "2. Simulate Stale Hash Conflict") + '</button>' +
+            '<button type="button" class="chip-btn action-purple ' + (state.patchMode === "reverted" ? "active" : "") + '" id="btn-patch-revert">' + (isZh ? "3. 一键快照无损回滚" : "3. Instant Snapshot Undo") + '</button>' +
+          '</div>';
+
+        document.getElementById("btn-patch-apply").addEventListener("click", function () {
+          state.patchMode = "patched";
+          renderPatchDemo(isZh);
+        });
+        document.getElementById("btn-patch-conflict").addEventListener("click", function () {
+          state.patchMode = "conflict";
+          renderPatchDemo(isZh);
+        });
+        document.getElementById("btn-patch-revert").addEventListener("click", function () {
+          state.patchMode = "reverted";
+          renderPatchDemo(isZh);
+        });
+
+        var isReverted = state.patchMode === "reverted";
+        var curHash = isReverted ? "657cda5d4aa6" : "229bf68dff80";
+
+        var leftCmd = "";
+        var leftOut = "";
+        if (state.patchMode === "patched") {
+          leftCmd = 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","edits_json":"[...]"}\'';
+          leftOut =
+            '<div class="hl-cmd" style="font-weight:600;">Patched internal/router.go</div>' +
+            '<div class="hl-muted">snapshot_id: <span style="color:#D8B4FE;">snap_179834_f4dbb4</span> | new_hash: <span class="hl-green">229bf68dff80</span></div>' +
+            '<div style="margin-top:8px;" class="hl-muted">@@ -42,2 +42,2 @@</div>' +
+            '<span class="diff-del">-42: timeout := 18 * time.Second</span>' +
+            '<span class="diff-add">+42: timeout := resolveTimeout(override, 18*time.Second)</span>';
+        } else if (state.patchMode === "conflict") {
+          leftCmd = 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","new_text":"..."}\'';
+          leftOut =
+            '<div class="hl-red" style="font-weight:600;">✗ HASH_MISMATCH: stale file_hash blocked before touching disk</div>' +
+            '<div class="hl-muted" style="margin-top:6px;">expected: 657cda5d4aa6</div>' +
+            '<div class="hl-amber">actual:   229bf68dff80 (file was modified concurrently)</div>' +
+            '<div class="hl-muted" style="margin-top:6px;">' + (isZh ? "→ 零字节被破坏，请重新执行 fs_read 获取最新指纹后再打补丁。" : "→ Disk untouched. Re-read with fs_read to obtain fresh hash before patching.") + "</div>";
+        } else {
+          leftCmd = 'ggrav call writer_revert \'{"snapshot_id":"snap_179834_f4dbb4"}\'';
+          leftOut =
+            '<div class="hl-green" style="font-weight:600;">✓ ' + (isZh ? "已从快照 snap_179834_f4dbb4 无损还原 internal/router.go" : "Restored internal/router.go from snapshot snap_179834_f4dbb4") + "</div>" +
+            '<div class="hl-muted" style="margin-top:6px;">restored_hash: <span class="hl-cmd">657cda5d4aa6</span> · mode: 0644 · line_endings: LF preserved</div>' +
+            '<div class="hl-muted">' + (isZh ? "提示：不传 snapshot_id 调用 writer_revert '{}' 可随时查看历史快照列表。" : "Tip: call writer_revert '{}' with no arguments to browse recent snapshots.") + "</div>";
+        }
+
+        var codeLines = isReverted
+          ? '40: func (r *Router) Dispatch(ctx context.Context, override time.Duration) {\n41:     r.mu.RLock()\n<span class="hl-amber">42:     timeout := 18 * time.Second</span>\n43:     r.mu.RUnlock()\n44: }'
+          : '40: func (r *Router) Dispatch(ctx context.Context, override time.Duration) {\n41:     r.mu.RLock()\n<span class="hl-green">42:     timeout := resolveTimeout(override, 18*time.Second)</span>\n43:     r.mu.RUnlock()\n44: }';
+
+        document.getElementById("wb-screen").innerHTML =
+          '<div class="term-cmd-line"><span class="cmd-prompt">❯</span>' + esc(leftCmd) + '<span class="term-caret" aria-hidden="true"></span></div>' +
+          '<div class="patch-grid">' +
+            '<div class="code-pane"><div class="code-pane-hdr"><span>' + (isZh ? "原子写入器输出 (Myers Diff)" : "Atomic Writer Output") + '</span><span>temp → fsync → rename</span></div>' + leftOut + "</div>" +
+            '<div class="code-pane"><div class="code-pane-hdr"><span>internal/router.go</span><span>file_hash: <strong class="hl-cmd">' + curHash + '</strong></span></div><pre style="white-space:pre-wrap;">' + codeLines + "</pre></div>" +
+          "</div>";
+
+        document.getElementById("wb-footer").innerHTML =
+          "<span>" + (isZh
+            ? "✓ 64 路分段文件锁并发保护 · 同卷原子重命名杜绝半写损坏 · 自动保留原文件 CRLF/LF 与可执行权限"
+            : "✓ 64-way striped file locks · Same-volume atomic rename · Exact CRLF/LF & file permission preservation") + "</span>" +
+          '<span class="wb-footer-metric">P99 &lt; 30 ms</span>';
+      }
+
+      function renderBridgeDemo(isZh) {
+        var tb = document.getElementById("wb-toolbar");
+        tb.innerHTML =
+          '<div class="wb-controls">' +
+            '<button type="button" class="chip-btn ' + (!state.compacted ? "active" : "") + '" id="br-normal">' + (isZh ? "正常对话态：主通道 (stdio → Unix Socket)" : "Normal Chat: Primary (stdio → Unix Socket)") + '</button>' +
+            '<button type="button" class="chip-btn action-amber ' + (state.compacted ? "active" : "") + '" id="br-compact">' + (isZh ? "⚡ 模拟触发超长对话上下文压缩" : "⚡ Simulate Long-Chat Context Compaction") + '</button>' +
+          '</div>';
+
+        document.getElementById("br-normal").addEventListener("click", function () {
+          state.compacted = false;
+          renderWorkbench();
+        });
+        document.getElementById("br-compact").addEventListener("click", function () {
+          state.compacted = true;
+          renderWorkbench();
+        });
+
+        var pStroke = state.compacted ? "#334155" : "#60A5FA";
+        var fStroke = state.compacted ? "#34D399" : "#334155";
+
+        var svg =
+          '<div class="bridge-diagram-wrap">' +
+          '<svg class="bridge-svg" viewBox="0 0 820 132" role="img" aria-label="Dual bridge architecture">' +
+            '<rect x="12" y="34" width="196" height="64" rx="10" fill="#0F172A" stroke="#60A5FA" stroke-width="1.4"/>' +
+            '<text x="110" y="62" text-anchor="middle" fill="#F8FAFC" font-size="13" font-weight="700">Gemini for macOS</text>' +
+            '<text x="110" y="82" text-anchor="middle" fill="#94A3B8" font-size="11">' + (state.compacted ? (isZh ? "上下文已压缩 (自定义 MCP 卸载)" : "Compacted (custom MCP dropped)") : (isZh ? "原生 Local MCP 在线" : "Native Local MCP mounted")) + '</text>' +
+
+            '<rect x="310" y="12" width="210" height="44" rx="8" fill="#0F172A" stroke="' + pStroke + '" stroke-width="1.5"/>' +
+            '<text x="415" y="38" text-anchor="middle" fill="' + (state.compacted ? "#64748B" : "#7DD3FC") + '" font-size="12" font-weight="600">Primary: stdio → Socket (0600)</text>' +
+
+            '<rect x="310" y="76" width="210" height="44" rx="8" fill="#0F172A" stroke="' + fStroke + '" stroke-width="1.5"/>' +
+            '<text x="415" y="102" text-anchor="middle" fill="' + (state.compacted ? "#6EE7B7" : "#64748B") + '" font-size="12" font-weight="600">Fallback: ggrav → FIFO (0700)</text>' +
+
+            '<rect x="612" y="24" width="196" height="84" rx="10" fill="#0B231B" stroke="#34D399" stroke-width="1.5"/>' +
+            '<text x="710" y="54" text-anchor="middle" fill="#6EE7B7" font-size="13" font-weight="700">launchd Host Daemon</text>' +
+            '<text x="710" y="74" text-anchor="middle" fill="#F8FAFC" font-size="11.5">pty_4 (running) · 317 MCP tools</text>' +
+            '<text x="710" y="92" text-anchor="middle" fill="#94A3B8" font-size="11">Snapshots &amp; Policy Intact</text>' +
+
+            '<path d="M 208 54 L 310 34" stroke="' + pStroke + '" stroke-width="2" fill="none"/>' +
+            '<path d="M 520 34 L 612 52" stroke="' + pStroke + '" stroke-width="2" fill="none"/>' +
+            '<path d="M 208 78 L 310 98" stroke="' + fStroke + '" stroke-width="2" stroke-dasharray="' + (state.compacted ? "none" : "5,4") + '" fill="none"/>' +
+            '<path d="M 520 98 L 612 80" stroke="' + fStroke + '" stroke-width="2" stroke-dasharray="' + (state.compacted ? "none" : "5,4") + '" fill="none"/>' +
+          '</svg></div>';
+
+        var log = state.compacted
+          ? '<div class="hl-amber">' + (isZh ? "[系统事件] 对话达到上下文压缩阈值，客户端自定义 MCP 声明被重置 → Skill 自动零弹窗切换至副通道：" : "[Event] Context compaction dropped custom_local_mcp declarations → Skill seamlessly routes via 0700 FIFO:") + '</div>' +
+            '<div class="term-cmd-line" style="margin-top:6px;"><span class="cmd-prompt">❯</span>/tmp/gemini-gravity-$(id -u)/ggrav call <span class="hl-tool">term_wait</span> <span class="hl-arg">\'{"session_id":"pty_4","cursor":1420}\'</span><span class="term-caret" aria-hidden="true"></span></div>' +
+            '<div class="hl-green">✓ Connected to same launchd daemon in 1.4 ms — pty_4 output, file snapshots &amp; 317 MCP Hub tools 100% preserved!</div>'
+          : '<div class="hl-muted">' + (isZh ? "[主通道在线] 并发 JSON-RPC stdio 帧直连 ~/.gemini-gravity/gravity.sock (0600)，零队头阻塞：" : "[Primary Active] Concurrent stdio JSON-RPC multiplexed over ~/.gemini-gravity/gravity.sock (0600), zero HOL blocking:") + '</div>' +
+            '<div class="term-cmd-line" style="margin-top:6px;"><span class="cmd-prompt">❯</span>custom_local_mcp__gemini-gravity__fs_tree <span class="hl-arg">{"path":"~/Projects/app"}</span><span class="term-caret" aria-hidden="true"></span></div>' +
+            '<div class="hl-green">✓ Fast-lane response in 3.2 ms (daemon PID persistent across turns &amp; compactions)</div>';
+
+        document.getElementById("wb-screen").innerHTML = svg + log;
+        document.getElementById("wb-footer").innerHTML =
+          "<span>" + (isZh
+            ? "✓ 主副双通道共享同一个 launchd 守护进程内存态，超长工程重构任务永远不用推倒重开新对话"
+            : "✓ Both bridges talk to the exact same stateful launchd daemon — multi-hour refactors never lose active PTYs") + "</span>" +
+          '<span class="wb-footer-metric">~1.4 ms FIFO Wakeup</span>';
+      }
+
+      /* Static Sections Renderers */
+      function renderCompare() {
+        var isZh = state.lang === "zh";
+        document.getElementById("compare-grid").innerHTML = COMPARE_DATA.map(function (c) {
+          return (
+            '<div class="compare-card">' +
+              '<div class="compare-title">' + esc(isZh ? c.titleZh : c.titleEn) + "</div>" +
+              '<div class="pain-line"><strong>' + (isZh ? "原生痛点：" : "Before: ") + "</strong>" + esc(isZh ? c.painZh : c.painEn) + "</div>" +
+              '<div class="sol-line"><strong>' + (isZh ? "重力场方案：" : "With Gravity: ") + "</strong>" + esc(isZh ? c.solZh : c.solEn) + "</div>" +
+            "</div>"
+          );
+        }).join("");
+      }
+
+      function renderTools() {
+        var isZh = state.lang === "zh";
+        var cats = [
+          { id: "all", zh: "全部工具 (12)", en: "All Tools (12)" },
+          { id: "explorer", zh: "探索与 Git (4)", en: "Explorer & Git (4)" },
+          { id: "writer", zh: "原子写入与回滚 (2)", en: "Atomic Writer (2)" },
+          { id: "pty", zh: "持久化真终端 (3)", en: "Persistent PTY (3)" },
+          { id: "hub", zh: "本地/远程 MCP 总机 (3)", en: "MCP Hub (3)" }
+        ];
+
+        var bar = document.getElementById("tools-filter-bar");
+        bar.innerHTML = cats.map(function (c) {
+          return '<button type="button" class="chip-btn ' + (state.toolCategory === c.id ? "active" : "") + '" data-tcat="' + c.id + '">' + esc(isZh ? c.zh : c.en) + "</button>";
+        }).join("");
+
+        bar.querySelectorAll("[data-tcat]").forEach(function (b) {
+          b.addEventListener("click", function () {
+            state.toolCategory = b.getAttribute("data-tcat");
+            renderTools();
+          });
+        });
+
+        var list = TOOLS.filter(function (t) {
+          return state.toolCategory === "all" || t.cat === state.toolCategory;
+        });
+
+        var activeTool = list.find(function (t) { return t.name === state.selectedTool; }) || list[0];
+        state.selectedTool = activeTool.name;
+
+        var grid = document.getElementById("tools-grid");
+        grid.innerHTML = list.map(function (t) {
+          var isFast = t.lane === "Fast";
+          return (
+            '<button type="button" class="tool-card ' + (t.name === state.selectedTool ? "active" : "") + '" data-tname="' + t.name + '">' +
+              '<div class="tool-card-top">' +
+                '<span class="tool-name">' + t.name + "</span>" +
+                '<span class="lane-badge ' + (isFast ? "lane-fast" : "lane-slow") + '">' + t.lane + " · " + t.hint + "</span>" +
+              "</div>" +
+              '<div class="tool-desc">' + esc(isZh ? t.zh : t.en) + "</div>" +
+            "</button>"
+          );
+        }).join("");
+
+        grid.querySelectorAll("[data-tname]").forEach(function (card) {
+          card.addEventListener("click", function () {
+            state.selectedTool = card.getAttribute("data-tname");
+            renderTools();
+          });
+        });
+
+        var insp = document.getElementById("tool-inspector");
+        insp.innerHTML =
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span class="tool-name" style="font-size:16px;">' + activeTool.name + "</span>" +
+            '<span class="lane-badge ' + (activeTool.lane === "Fast" ? "lane-fast" : "lane-slow") + '">' + activeTool.lane + " Lane · " + activeTool.hint + "</span>" +
+          "</div>" +
+          '<p style="font-size:13.5px;color:var(--text-sec);margin-top:8px;">' + esc(isZh ? activeTool.zh : activeTool.en) + "</p>" +
+          '<div class="inspector-code" id="tool-cmd-box"><span class="cmd-prompt">$</span>' + esc(activeTool.cmd) + '<span class="term-caret" aria-hidden="true"></span></div>' +
+          '<button type="button" class="copy-btn light-btn" id="copy-tool-btn" style="width:100%;justify-content:center;">' +
+            '<span id="copy-tool-lbl">' + I18N[state.lang].copyBtn + "</span>" +
+          "</button>";
+
+        document.getElementById("copy-tool-btn").addEventListener("click", function () {
+          copyText(activeTool.cmd, document.getElementById("copy-tool-btn"), document.getElementById("copy-tool-lbl"));
+        });
+      }
+
+      function renderSecurity() {
+        var isZh = state.lang === "zh";
+        document.getElementById("sec-grid").innerHTML = SEC_CARDS.map(function (s) {
+          return (
+            '<div class="sec-card">' +
+              "<h3>" + esc(isZh ? s.zhT : s.enT) + "</h3>" +
+              "<p>" + esc(isZh ? s.zhD : s.enD) + "</p>" +
+            "</div>"
+          );
+        }).join("");
+      }
+
+      function applyLang() {
+        var dict = I18N[state.lang];
+        document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+        document.getElementById("lang-zh").classList.toggle("active", state.lang === "zh");
+        document.getElementById("lang-en").classList.toggle("active", state.lang === "en");
+
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+          var key = el.getAttribute("data-i18n");
+          if (dict[key]) el.textContent = dict[key];
+        });
+
+        renderInstall();
+        renderWorkbench();
+        renderCompare();
+        renderTools();
+        renderSecurity();
+      }
+
+      /* Global Controls Binding */
+      document.getElementById("lang-zh").addEventListener("click", function () {
+        state.lang = "zh";
+        try { window.localStorage.setItem("ggrav_lang", "zh"); } catch (e) {}
+        applyLang();
+      });
+
+      document.getElementById("lang-en").addEventListener("click", function () {
+        state.lang = "en";
+        try { window.localStorage.setItem("ggrav_lang", "en"); } catch (e) {}
+        applyLang();
+      });
+
+      document.querySelectorAll(".install-tab").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.installTab = btn.getAttribute("data-install");
+          renderInstall();
+        });
+      });
+
+      document.querySelectorAll(".arch-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          state.arch = btn.getAttribute("data-arch");
+          renderInstall();
+        });
+      });
+
+      document.getElementById("copy-install-btn").addEventListener("click", function () {
+        var payload = getInstallPayload();
+        copyText(payload.raw, document.getElementById("copy-install-btn"), document.getElementById("copy-install-label"));
+      });
+
+      document.querySelectorAll(".demo-tab").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          stopTimers();
+          state.demoTab = btn.getAttribute("data-demo");
+          renderWorkbench();
+        });
+      });
+
+      applyLang();
+    })();
+  </script>
+</body>
+</html>
