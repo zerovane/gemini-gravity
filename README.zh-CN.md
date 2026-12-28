@@ -17,8 +17,8 @@
 ### 方式一：Homebrew 一键安装（推荐，无需安装 Go）
 
 ```bash
-brew install zerovane/tap/gemini-gravity
-brew services start gemini-gravity
+brew tap zerovane/tap && (brew trust zerovane/tap 2>/dev/null || true)
+brew install zerovane/tap/gemini-gravity && brew services start gemini-gravity
 ```
 
 ### 方式二：源码一键编译安装（需 Go 1.23+）

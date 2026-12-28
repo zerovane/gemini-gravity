@@ -1986,7 +1986,7 @@
         var isZh = state.lang === "zh";
         if (state.installTab === "brew") {
           return {
-            raw: "brew install zerovane/tap/gemini-gravity\nbrew services start gemini-gravity",
+            raw: "brew tap zerovane/tap && (brew trust zerovane/tap 2>/dev/null || true)\nbrew install zerovane/tap/gemini-gravity && brew services start gemini-gravity",
             hint: isZh
               ? "推荐方式（无需 Go 环境）：自动装好 gemini-gravity (ggrav)、随包 SKILL.md、后台常驻服务与本地可视化控制台 (ggrav ui)。"
               : "Recommended (no Go needed): installs gemini-gravity (ggrav), bundled SKILL.md, launchd service & local console (ggrav ui).",

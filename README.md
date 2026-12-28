@@ -17,8 +17,8 @@
 ### Option 1: Homebrew (Recommended, No Go Required)
 
 ```bash
-brew install zerovane/tap/gemini-gravity
-brew services start gemini-gravity
+brew tap zerovane/tap && (brew trust zerovane/tap 2>/dev/null || true)
+brew install zerovane/tap/gemini-gravity && brew services start gemini-gravity
 ```
 
 ### Option 2: Build & Install from Source (Go 1.23+)
