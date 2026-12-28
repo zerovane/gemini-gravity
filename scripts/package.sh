@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-v0.3.0}"
+VERSION="${1:-v0.4.0}"
 SEMVER="${VERSION#v}"
 DIST_DIR="${REPO_DIR}/dist"
 
@@ -52,7 +52,7 @@ fi
 mv -f "${TMP_BIN}" "${BIN_PATH}"
 ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
 
-TMP_PLIST="${PLIST_PATH}.tmp.$$"
+TMP_PLIST="/tmp/com.gemini-gravity.daemon.plist.$$"
 cat > "${TMP_PLIST}" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -25,7 +25,7 @@ import (
 	"gemini-gravity/internal/protocol"
 )
 
-const maxReadableFileBytes = 10 * 1024 * 1024 // 10 MiB safety ceiling for fs_read
+const maxReadableFileBytes = 10 * 1024 * 1024 // 10 MiB safety ceiling for read_file
 
 var defaultIgnoredDirs = map[string]bool{
 	".git":         true,
@@ -56,12 +56,16 @@ type batchSnapshotItem struct {
 }
 
 type snapshotMeta struct {
-	ID         string              `json:"id"`
-	TargetPath string              `json:"target_path"`
-	Existed    bool                `json:"existed"`
-	CreatedAt  string              `json:"created_at"`
-	SizeBytes  int64               `json:"size_bytes"`
-	Batch      []batchSnapshotItem `json:"batch,omitempty"`
+	ID           string              `json:"id"`
+	TargetPath   string              `json:"target_path"`
+	Existed      bool                `json:"existed"`
+	CreatedAt    string              `json:"created_at"`
+	SizeBytes    int64               `json:"size_bytes"`
+	AddedLines   int                 `json:"added_lines,omitempty"`
+	RemovedLines int                 `json:"removed_lines,omitempty"`
+	VerifyCmd    string              `json:"verify_cmd,omitempty"`
+	VerifyPassed *bool               `json:"verify_passed,omitempty"`
+	Batch        []batchSnapshotItem `json:"batch,omitempty"`
 }
 
 // Provider implements explorer, git diff, safe atomic writer, and snapshot revert tools.
@@ -93,52 +97,66 @@ func (p *Provider) Name() string { return "fs" }
 func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
-			Name:        "fs_tree",
+			Name:        "list_dir",
 			Description: "List a compact directory tree under an allowed workspace path, skipping build/vendor folders.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":        map[string]any{"type": "string", "description": "Directory path to list"},
+					"path":        map[string]any{"type": "string", "description": "Directory path to list (defaults to primary workspace root if omitted)"},
 					"max_depth":   map[string]any{"type": "integer", "description": "Max recursion depth (default 4, max 8)"},
 					"max_entries": map[string]any{"type": "integer", "description": "Max entries to return (default 200)"},
 				},
-				"required": []string{"path"},
 			},
 		},
 		{
-			Name:        "fs_search",
-			Description: "Search text or regex across files using ripgrep (or native fallback), returning file paths, line numbers, snippets, and 12-char file_hash per matched file so writer_patch can edit without a separate fs_read step.",
+			Name:        "grep_files",
+			Description: "Search text or regex across files using ripgrep (or native fallback), returning file paths, line numbers, snippets, and 12-char file_hash per matched file so apply_patch can edit without a separate read_file step.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":           map[string]any{"type": "string", "description": "Directory or file path to search"},
-					"query":          map[string]any{"type": "string", "description": "Text or regex pattern to search"},
-					"glob":           map[string]any{"type": "string", "description": "Optional filename glob filter (e.g. '*.go')"},
-					"max_matches":    map[string]any{"type": "integer", "description": "Max matches to return (default 50, max 200)"},
+					"query":          map[string]any{"type": "string", "description": "Text or regex pattern to search (alias: pattern)"},
+					"pattern":        map[string]any{"type": "string", "description": "Alias for query (Codex-compatible regex/text pattern)"},
+					"path":           map[string]any{"type": "string", "description": "Directory or file path to search (defaults to primary workspace root)"},
+					"glob":           map[string]any{"type": "string", "description": "Optional filename glob filter, e.g. '*.go' (alias: include)"},
+					"include":        map[string]any{"type": "string", "description": "Alias for glob"},
+					"max_matches":    map[string]any{"type": "integer", "description": "Max matches to return (default 50, max 200; alias: limit)"},
 					"context_lines":  map[string]any{"type": "integer", "description": "Optional context lines around each match (default 0, max 5)"},
 					"case_sensitive": map[string]any{"type": "boolean", "description": "Force case-sensitive matching (default false uses smart-case)"},
 					"fixed_strings":  map[string]any{"type": "boolean", "description": "Treat query as a literal string instead of regex (auto-enabled on invalid regex)"},
 				},
-				"required": []string{"path", "query"},
 			},
 		},
 		{
-			Name:        "fs_read",
-			Description: "Read one file (via path) or multiple files/line-ranges in a single step (via paths_json). Returns numbered lines, total_lines, and 12-char file_hash required for safe patching.",
+			Name:        "read_file",
+			Description: "Read one file (via path) or up to 20 files/line-ranges in 1 step (via paths_json). Returns numbered lines, total_lines, and 12-char file_hash (or multimodal image block for image files).",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":       map[string]any{"type": "string", "description": "File path to read (omit when using paths_json)"},
-					"start_line": map[string]any{"type": "integer", "description": "1-indexed start line (default 1)"},
+					"path":       map[string]any{"type": "string", "description": "File path to read (alias: file_path; omit when using paths_json)"},
+					"start_line": map[string]any{"type": "integer", "description": "1-indexed start line (default 1; alias: offset)"},
 					"end_line":   map[string]any{"type": "integer", "description": "1-indexed inclusive end line (default start_line + 199)"},
-					"paths_json": map[string]any{"type": "string", "description": "Optional JSON array of file paths [\"a.go\",\"b.go\"] or [{\"path\":\"a.go\",\"start_line\":1,\"end_line\":120}] objects to batch-read up to 20 files in 1 tool step"},
+					"limit":      map[string]any{"type": "integer", "description": "Optional line count when end_line is omitted"},
+					"paths_json": map[string]any{"type": "string", "description": "Optional JSON array of paths [\"a.go\",\"b.go\"] or [{\"path\":\"a.go\",\"start_line\":1,\"end_line\":120}] to batch-read up to 20 files in 1 step"},
 				},
+			},
+		},
+		{
+			Name:        "view_image",
+			Description: "Load a local image file (.png, .jpg, .jpeg, .gif, .webp) from an allowed workspace folder and return it as a native multimodal image block with dimensions and file_hash.",
+			Lane:        protocol.LaneFast,
+			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string", "description": "Path to the local image file inside allowed_roots"},
+				},
+				"required": []string{"path"},
 			},
 		},
 		{
@@ -149,50 +167,51 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":      map[string]any{"type": "string", "description": "Repository directory or file path"},
+					"path":      map[string]any{"type": "string", "description": "Repository directory or file path (defaults to primary workspace root)"},
 					"staged":    map[string]any{"type": "boolean", "description": "Show staged diff (--cached) instead of working tree"},
 					"target":    map[string]any{"type": "string", "description": "Optional file or subdirectory inside repo to scope diff"},
 					"stat_only": map[string]any{"type": "boolean", "description": "Return compact file-level --stat summary instead of full patch"},
 				},
-				"required": []string{"path"},
 			},
 		},
 		{
-			Name:        "writer_patch",
-			Description: "Safely create or patch one file (via path) or multiple files transactionally in 1 step (via files_json) with SHA-256 file_hash verification, optional inline verify_cmd execution (with rollback_on_fail), and compaction-proof checkpoint_note persistence.",
+			Name:        "apply_patch",
+			Description: "Safely create, edit, or delete files with automatic Change Time Machine snapshots, indentation-adaptive fuzzy matching, Codex '*** Begin Patch' freeform patch support, multi-file files_json transactions, and inline verify_cmd with rollback_on_fail.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":             map[string]any{"type": "string", "description": "Target file path (omit when using files_json)"},
-					"file_hash":        map[string]any{"type": "string", "description": "12-char file_hash from fs_read or fs_search (required when editing existing file)"},
-					"old_text":         map[string]any{"type": "string", "description": "Exact text block to replace (omit when create=true or using edits_json)"},
-					"new_text":         map[string]any{"type": "string", "description": "Replacement text (or full file content when create=true)"},
-					"edits_json":       map[string]any{"type": "string", "description": "Optional JSON array of [{\"old_text\":\"...\",\"new_text\":\"...\",\"replace_all\":false}] for atomic multi-hunk edits"},
-					"files_json":       map[string]any{"type": "string", "description": "Optional JSON array of [{\"path\":\"...\",\"file_hash\":\"...\",\"old_text\":\"...\",\"new_text\":\"...\",\"edits_json\":...,\"create\":false}] for all-or-nothing multi-file patching in 1 tool step"},
+					"patch":            map[string]any{"type": "string", "description": "Codex-style '*** Begin Patch ... *** End Patch' multi-file unified patch (supports Add File, Update File, Move to, Delete File with fuzzy context matching)"},
+					"workdir":          map[string]any{"type": "string", "description": "Optional base directory inside allowed_roots for resolving relative paths in patch"},
+					"path":             map[string]any{"type": "string", "description": "Target file path when patching via old_text/new_text or create=true"},
+					"file_hash":        map[string]any{"type": "string", "description": "12-char file_hash from read_file or grep_files (required when editing existing file via old_text)"},
+					"old_text":         map[string]any{"type": "string", "description": "Text block to replace (supports exact and whitespace/indent-tolerant unique matching)"},
+					"new_text":         map[string]any{"type": "string", "description": "Replacement text (or full content when create=true)"},
+					"edits_json":       map[string]any{"type": "string", "description": "Optional JSON array of [{\"old_text\":\"...\",\"new_text\":\"...\",\"replace_all\":false}]"},
+					"files_json":       map[string]any{"type": "string", "description": "Optional JSON array of per-file patch specs for transactional multi-file edits"},
 					"create":           map[string]any{"type": "boolean", "description": "Set true to create a new file"},
 					"replace_all":      map[string]any{"type": "boolean", "description": "Replace all occurrences of old_text instead of requiring unique match"},
-					"verify_cmd":       map[string]any{"type": "string", "description": "Optional shell command (e.g. 'go test ./...') run immediately after commit in the same tool step"},
-					"verify_cwd":       map[string]any{"type": "string", "description": "Optional working directory inside allowed_roots for verify_cmd (defaults to patched file's parent directory)"},
-					"rollback_on_fail": map[string]any{"type": "boolean", "description": "Automatically revert this snapshot if verify_cmd exits non-zero (default false)"},
-					"checkpoint_note":  map[string]any{"type": "string", "description": "Optional compaction-proof task progress summary saved locally (and resets step counter on next user turn)"},
+					"verify_cmd":       map[string]any{"type": "string", "description": "Optional shell command (e.g. 'go test ./...') run immediately after commit in the same step"},
+					"verify_cwd":       map[string]any{"type": "string", "description": "Optional working directory inside allowed_roots for verify_cmd"},
+					"rollback_on_fail": map[string]any{"type": "boolean", "description": "Automatically revert this snapshot if verify_cmd exits non-zero"},
+					"checkpoint_note":  map[string]any{"type": "string", "description": "Optional compaction-proof task progress summary saved locally"},
 				},
 			},
 		},
 		{
-			Name:        "writer_revert",
-			Description: "Restore single-file or batch snapshots created by writer_patch, list recent snapshots & active task checkpoint (omit snapshot_id), or save/clear a compaction-proof task checkpoint.",
+			Name:        "undo_patch",
+			Description: "Change Time Machine: restore any single-file or multi-file snapshot created by apply_patch, list recent snapshots (omit snapshot_id), or save/clear a compaction-proof task checkpoint.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"snapshot_id":      map[string]any{"type": "string", "description": "Snapshot ID returned by writer_patch (omit to list recent snapshots or manage checkpoint)"},
+					"snapshot_id":      map[string]any{"type": "string", "description": "Snapshot ID returned by apply_patch (omit to list recent snapshots)"},
 					"path":             map[string]any{"type": "string", "description": "Optional file or directory path filter when listing snapshots"},
 					"limit":            map[string]any{"type": "integer", "description": "Max snapshots to list when snapshot_id is omitted (default 15, max 50)"},
-					"checkpoint_note":  map[string]any{"type": "string", "description": "Save or update a compaction-proof task progress note in the local daemon (also signals end-of-turn step reset)"},
-					"clear_checkpoint": map[string]any{"type": "boolean", "description": "Clear the active task checkpoint when the multi-turn task is complete"},
+					"checkpoint_note":  map[string]any{"type": "string", "description": "Save or update a compaction-proof task progress note"},
+					"clear_checkpoint": map[string]any{"type": "boolean", "description": "Clear the active task checkpoint when complete"},
 				},
 			},
 		},
@@ -201,17 +220,19 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 
 func (p *Provider) Call(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error) {
 	switch toolName {
-	case "fs_tree":
+	case "list_dir", "fs_tree":
 		return p.handleTree(args)
-	case "fs_search":
+	case "grep_files", "fs_search":
 		return p.handleSearch(ctx, args)
-	case "fs_read":
+	case "read_file", "fs_read":
 		return p.handleRead(args)
+	case "view_image":
+		return p.handleViewImage(args)
 	case "git_status_diff":
 		return p.handleGitDiff(ctx, args)
-	case "writer_patch":
+	case "apply_patch", "writer_patch":
 		return p.handlePatch(ctx, args)
-	case "writer_revert":
+	case "undo_patch", "writer_revert":
 		return p.handleRevert(args)
 	default:
 		return nil, fmt.Errorf("unknown fs tool: %s", toolName)
@@ -219,12 +240,15 @@ func (p *Provider) Call(ctx context.Context, toolName string, args map[string]an
 }
 
 func (p *Provider) handleTree(args map[string]any) (*protocol.ToolResult, error) {
-	rawPath := strArg(args, "path")
+	rawPath := firstNonEmptyStr(args, "path", "dir_path")
+	if rawPath == "" {
+		rawPath = p.defaultWorkspaceRoot()
+	}
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
-	maxDepth := intArg(args, "max_depth", 4)
+	maxDepth := firstIntArg(args, 4, "max_depth", "depth")
 	if maxDepth < 1 {
 		maxDepth = 1
 	}
@@ -317,16 +341,19 @@ func (p *Provider) handleTree(args map[string]any) (*protocol.ToolResult, error)
 }
 
 func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
-	rawPath := strArg(args, "path")
-	query := strArg(args, "query")
+	rawPath := firstNonEmptyStr(args, "path", "dir_path")
+	if rawPath == "" {
+		rawPath = p.defaultWorkspaceRoot()
+	}
+	query := firstNonEmptyStr(args, "query", "pattern")
 	if query == "" {
-		return protocol.ErrorResult("query is required"), nil
+		return protocol.ErrorResult("query (or pattern) is required"), nil
 	}
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
-	maxMatches := intArg(args, "max_matches", 50)
+	maxMatches := firstIntArg(args, 50, "max_matches", "limit")
 	if maxMatches < 1 {
 		maxMatches = 50
 	}
@@ -348,7 +375,7 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 			fixedStrings = true
 		}
 	}
-	globPat := strArg(args, "glob")
+	globPat := firstNonEmptyStr(args, "glob", "include")
 
 	rgPath := findRipgrep()
 	if rgPath != "" {
@@ -620,10 +647,10 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 		return "", nil, fmt.Errorf("read failed: %v", err)
 	}
 	if info.IsDir() {
-		return "", nil, fmt.Errorf("%s is a directory; use fs_tree instead", resolved)
+		return "", nil, fmt.Errorf("%s is a directory; use list_dir instead", resolved)
 	}
 	if info.Size() > maxReadableFileBytes {
-		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use fs_search or term_run to inspect slices", resolved, info.Size())
+		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use grep_files or exec_command to inspect slices", resolved, info.Size())
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
@@ -631,7 +658,7 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 	}
 	fileHash := shortHash(data)
 	if isBinarySample(data) {
-		txt := fmt.Sprintf("# %s (binary file, %d bytes, file_hash=%s)\nBinary content omitted; use term_run (e.g. file/xxd/sqlite3) if inspection is required.\n", resolved, len(data), fileHash)
+		txt := fmt.Sprintf("# %s (binary file, %d bytes, file_hash=%s)\nBinary content omitted; use exec_command (e.g. file/xxd/sqlite3) if inspection is required.\n", resolved, len(data), fileHash)
 		return txt, map[string]any{"path": resolved, "file_hash": fileHash, "binary": true, "size_bytes": len(data)}, nil
 	}
 	lines := strings.Split(string(data), "\n")
@@ -663,12 +690,18 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 }
 
 func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error) {
-	defaultStart := intArg(args, "start_line", 1)
+	defaultStart := firstIntArg(args, 1, "start_line", "offset")
 	if defaultStart < 1 {
 		defaultStart = 1
 	}
 	_, hasDefaultEnd := args["end_line"]
 	defaultEnd := intArg(args, "end_line", defaultStart+199)
+	if !hasDefaultEnd {
+		if lim := intArg(args, "limit", 0); lim > 0 {
+			defaultEnd = defaultStart + lim - 1
+			hasDefaultEnd = true
+		}
+	}
 
 	batchItems, hasBatch, batchErr := parseBatchReadItems(args, defaultStart, defaultEnd, hasDefaultEnd)
 	if batchErr != nil {
@@ -702,7 +735,10 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 		}), nil
 	}
 
-	rawPath := strArg(args, "path")
+	rawPath := firstNonEmptyStr(args, "path", "file_path")
+	if imgRes, handled := p.tryReadSingleImage(rawPath); handled {
+		return imgRes, nil
+	}
 	txt, meta, err := p.readOneSlice(rawPath, defaultStart, defaultEnd)
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
@@ -711,7 +747,10 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 }
 
 func (p *Provider) handleGitDiff(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
-	rawPath := strArg(args, "path")
+	rawPath := firstNonEmptyStr(args, "path", "workdir", "cwd")
+	if rawPath == "" {
+		rawPath = p.defaultWorkspaceRoot()
+	}
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
@@ -796,12 +835,14 @@ type patchEdit struct {
 }
 
 type preparedFilePatch struct {
-	rawPath  string
-	resolved string
-	existed  bool
-	oldBytes []byte
-	updated  string
-	perm     os.FileMode
+	rawPath    string
+	resolved   string
+	existed    bool
+	deleteFile bool
+	oldBytes   []byte
+	updated    string
+	perm       os.FileMode
+	matchTier  string
 }
 
 func parseBatchPatchSpecs(args map[string]any) ([]map[string]any, bool, error) {
@@ -880,7 +921,7 @@ func computePatchedContent(resolved string, itemArgs map[string]any) (*preparedF
 			return nil, fmt.Errorf("file_hash is required to patch existing file (current file_hash=%s)", actualHash)
 		}
 		if expectedHash != actualHash {
-			return nil, fmt.Errorf("file_hash mismatch: expected %s, actual %s — re-read file with fs_read first", expectedHash, actualHash)
+			return nil, fmt.Errorf("file_hash mismatch: expected %s, actual %s — re-read file with read_file first", expectedHash, actualHash)
 		}
 		if len(edits) == 0 {
 			if oldText == "" {
@@ -889,43 +930,12 @@ func computePatchedContent(resolved string, itemArgs map[string]any) (*preparedF
 			edits = []patchEdit{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
 		}
 		content := string(oldBytes)
-		fileHasCRLF := strings.Contains(content, "\r\n")
 		for idx, ed := range edits {
-			if ed.OldText == "" {
-				return nil, fmt.Errorf("edit[%d]: old_text cannot be empty", idx)
+			nextContent, _, rErr := fuzzyReplaceText(content, ed.OldText, ed.NewText, ed.ReplaceAll)
+			if rErr != nil {
+				return nil, fmt.Errorf("edit[%d]: %v", idx, rErr)
 			}
-			matchOld := ed.OldText
-			matchNew := ed.NewText
-			count := strings.Count(content, matchOld)
-			if count == 0 {
-				if fileHasCRLF && !strings.Contains(matchOld, "\r\n") && strings.Contains(matchOld, "\n") {
-					crlfOld := strings.ReplaceAll(matchOld, "\n", "\r\n")
-					if c := strings.Count(content, crlfOld); c > 0 {
-						matchOld = crlfOld
-						matchNew = strings.ReplaceAll(strings.ReplaceAll(matchNew, "\r\n", "\n"), "\n", "\r\n")
-						count = c
-					}
-				} else if !fileHasCRLF && strings.Contains(matchOld, "\r\n") {
-					lfOld := strings.ReplaceAll(matchOld, "\r\n", "\n")
-					if c := strings.Count(content, lfOld); c > 0 {
-						matchOld = lfOld
-						matchNew = strings.ReplaceAll(matchNew, "\r\n", "\n")
-						count = c
-					}
-				}
-			}
-			if count == 0 {
-				hint := closestLineHint(content, ed.OldText)
-				return nil, fmt.Errorf("edit[%d]: old_text not found in file%s", idx, hint)
-			}
-			if count > 1 && !ed.ReplaceAll {
-				return nil, fmt.Errorf("edit[%d]: old_text matched %d times; include more surrounding context or set replace_all=true", idx, count)
-			}
-			if ed.ReplaceAll {
-				content = strings.ReplaceAll(content, matchOld, matchNew)
-			} else {
-				content = strings.Replace(content, matchOld, matchNew, 1)
-			}
+			content = nextContent
 		}
 		updated = content
 	}
@@ -1042,7 +1052,7 @@ func (p *Provider) execVerifyCommand(ctx context.Context, command, cwd string) (
 			}
 		}
 		raw := outBuf.String()
-		raw += fmt.Sprintf("\n[verify_cmd timed out after %s; use term_run for longer test suites]", waitDur.Round(100*time.Millisecond))
+		raw += fmt.Sprintf("\n[verify_cmd timed out after %s; use exec_command for longer test suites]", waitDur.Round(100*time.Millisecond))
 		return 124, time.Since(start).Milliseconds(), raw
 	}
 
@@ -1086,6 +1096,7 @@ func (p *Provider) finalizePatchPostCommit(ctx context.Context, res *protocol.To
 			res.Content[0].Text += fmt.Sprintf("[rollback_on_fail: true — automatically reverted snapshot %s; working tree restored]\n", snapID)
 			return res
 		}
+		p.stampSnapshotVerifyStatus(snapID, vSpec.cmd, exitCode == 0)
 	}
 
 	if stepsSaved > 0 {
@@ -1151,8 +1162,15 @@ func (p *Provider) handleBatchPatch(ctx context.Context, specs []map[string]any,
 		return protocol.ErrorResult(fmt.Sprintf("batch snapshot failed: %v", err)), nil
 	}
 
-	// Phase 3: Commit atomic writes (rolling back prior files on unexpected OS write failure).
+	// Phase 3: Commit atomic writes or deletes (rolling back prior files on unexpected OS write failure).
 	for i, pf := range prepared {
+		if pf.deleteFile {
+			if rmErr := os.Remove(pf.resolved); rmErr != nil && !os.IsNotExist(rmErr) {
+				p.rollbackPrepared(prepared[:i])
+				return protocol.ErrorResult(fmt.Sprintf("file[%d] delete failed: %v (rolled back prior writes)", i, rmErr)), nil
+			}
+			continue
+		}
 		if !pf.existed {
 			if mkErr := os.MkdirAll(filepath.Dir(pf.resolved), 0o755); mkErr != nil {
 				p.rollbackPrepared(prepared[:i])
@@ -1211,6 +1229,7 @@ func (p *Provider) createBatchSnapshot(prepared []*preparedFilePatch) (string, e
 	snapID := fmt.Sprintf("snap_batch_%d_%s", time.Now().UTC().UnixNano(), shortHash([]byte(prepared[0].resolved))[:6])
 	items := make([]batchSnapshotItem, len(prepared))
 	var totalBytes int64
+	var totalAdded, totalRemoved int
 	for i, pf := range prepared {
 		bakName := ""
 		if pf.existed {
@@ -1219,6 +1238,9 @@ func (p *Provider) createBatchSnapshot(prepared []*preparedFilePatch) (string, e
 				return "", err
 			}
 		}
+		a, r := countDiffLineStats(pf.oldBytes, []byte(pf.updated))
+		totalAdded += a
+		totalRemoved += r
 		totalBytes += int64(len(pf.oldBytes))
 		items[i] = batchSnapshotItem{
 			TargetPath: pf.resolved,
@@ -1228,12 +1250,14 @@ func (p *Provider) createBatchSnapshot(prepared []*preparedFilePatch) (string, e
 		}
 	}
 	meta := snapshotMeta{
-		ID:         snapID,
-		TargetPath: prepared[0].resolved,
-		Existed:    prepared[0].existed,
-		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
-		SizeBytes:  totalBytes,
-		Batch:      items,
+		ID:           snapID,
+		TargetPath:   prepared[0].resolved,
+		Existed:      prepared[0].existed,
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+		SizeBytes:    totalBytes,
+		AddedLines:   totalAdded,
+		RemovedLines: totalRemoved,
+		Batch:        items,
 	}
 	mb, _ := json.MarshalIndent(meta, "", "  ")
 	if err := os.WriteFile(filepath.Join(p.snapshotsDir, snapID+".json"), mb, 0o600); err != nil {
@@ -1244,6 +1268,9 @@ func (p *Provider) createBatchSnapshot(prepared []*preparedFilePatch) (string, e
 }
 
 func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
+	if rawFreeform := firstNonEmptyStr(args, "patch", "patch_text"); rawFreeform != "" {
+		return p.handleCodexFreeformPatch(ctx, rawFreeform, args)
+	}
 	if batchSpecs, hasBatch, batchErr := parseBatchPatchSpecs(args); batchErr != nil {
 		return protocol.ErrorResult(batchErr.Error()), nil
 	} else if hasBatch {
@@ -1310,7 +1337,7 @@ func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*proto
 			return protocol.ErrorResult(fmt.Sprintf("file_hash is required to patch existing file (current file_hash=%s)", actualHash)), nil
 		}
 		if expectedHash != actualHash {
-			return protocol.ErrorResult(fmt.Sprintf("file_hash mismatch: expected %s, actual %s — re-read file with fs_read first", expectedHash, actualHash)), nil
+			return protocol.ErrorResult(fmt.Sprintf("file_hash mismatch: expected %s, actual %s — re-read file with read_file first", expectedHash, actualHash)), nil
 		}
 		if len(edits) == 0 {
 			if oldText == "" {
@@ -1319,43 +1346,12 @@ func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*proto
 			edits = []patchEdit{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
 		}
 		content := string(oldBytes)
-		fileHasCRLF := strings.Contains(content, "\r\n")
 		for idx, ed := range edits {
-			if ed.OldText == "" {
-				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text cannot be empty", idx)), nil
+			nextContent, _, rErr := fuzzyReplaceText(content, ed.OldText, ed.NewText, ed.ReplaceAll)
+			if rErr != nil {
+				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: %v", idx, rErr)), nil
 			}
-			matchOld := ed.OldText
-			matchNew := ed.NewText
-			count := strings.Count(content, matchOld)
-			if count == 0 {
-				if fileHasCRLF && !strings.Contains(matchOld, "\r\n") && strings.Contains(matchOld, "\n") {
-					crlfOld := strings.ReplaceAll(matchOld, "\n", "\r\n")
-					if c := strings.Count(content, crlfOld); c > 0 {
-						matchOld = crlfOld
-						matchNew = strings.ReplaceAll(strings.ReplaceAll(matchNew, "\r\n", "\n"), "\n", "\r\n")
-						count = c
-					}
-				} else if !fileHasCRLF && strings.Contains(matchOld, "\r\n") {
-					lfOld := strings.ReplaceAll(matchOld, "\r\n", "\n")
-					if c := strings.Count(content, lfOld); c > 0 {
-						matchOld = lfOld
-						matchNew = strings.ReplaceAll(matchNew, "\r\n", "\n")
-						count = c
-					}
-				}
-			}
-			if count == 0 {
-				hint := closestLineHint(content, ed.OldText)
-				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text not found in file%s", idx, hint)), nil
-			}
-			if count > 1 && !ed.ReplaceAll {
-				return protocol.ErrorResult(fmt.Sprintf("edit[%d]: old_text matched %d times; include more surrounding context or set replace_all=true", idx, count)), nil
-			}
-			if ed.ReplaceAll {
-				content = strings.ReplaceAll(content, matchOld, matchNew)
-			} else {
-				content = strings.Replace(content, matchOld, matchNew, 1)
-			}
+			content = nextContent
 		}
 		updated = content
 	}
@@ -1367,7 +1363,8 @@ func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*proto
 		}
 	}
 
-	snapID, err := p.createSnapshot(resolved, existed, oldBytes)
+	addedLines, removedLines := countDiffLineStats(oldBytes, []byte(updated))
+	snapID, err := p.createSnapshotWithStats(resolved, existed, oldBytes, addedLines, removedLines)
 	if err != nil {
 		return protocol.ErrorResult(fmt.Sprintf("snapshot failed: %v", err)), nil
 	}
@@ -1476,16 +1473,22 @@ func (p *Provider) handleRevert(args map[string]any) (*protocol.ToolResult, erro
 }
 
 func (p *Provider) createSnapshot(targetPath string, existed bool, origData []byte) (string, error) {
+	return p.createSnapshotWithStats(targetPath, existed, origData, 0, 0)
+}
+
+func (p *Provider) createSnapshotWithStats(targetPath string, existed bool, origData []byte, added, removed int) (string, error) {
 	if err := os.MkdirAll(p.snapshotsDir, 0o700); err != nil {
 		return "", err
 	}
 	snapID := fmt.Sprintf("snap_%d_%s", time.Now().UTC().UnixNano(), shortHash([]byte(targetPath))[:6])
 	meta := snapshotMeta{
-		ID:         snapID,
-		TargetPath: targetPath,
-		Existed:    existed,
-		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
-		SizeBytes:  int64(len(origData)),
+		ID:           snapID,
+		TargetPath:   targetPath,
+		Existed:      existed,
+		CreatedAt:    time.Now().UTC().Format(time.RFC3339),
+		SizeBytes:    int64(len(origData)),
+		AddedLines:   added,
+		RemovedLines: removed,
 	}
 	if existed {
 		if err := os.WriteFile(filepath.Join(p.snapshotsDir, snapID+".bak"), origData, 0o600); err != nil {
@@ -1823,25 +1826,48 @@ func (p *Provider) listSnapshotsResult(args map[string]any) (*protocol.ToolResul
 	for _, r := range rows {
 		action := "edit"
 		targetDisp := r.meta.TargetPath
+		fileCount := 1
+		fileNames := []string{filepath.Base(r.meta.TargetPath)}
+		shortPaths := []string{config.TildePath(r.meta.TargetPath)}
 		if len(r.meta.Batch) > 0 {
-			action = fmt.Sprintf("batch(%d)", len(r.meta.Batch))
-			names := make([]string, 0, len(r.meta.Batch))
+			fileCount = len(r.meta.Batch)
+			action = fmt.Sprintf("batch(%d)", fileCount)
+			names := make([]string, 0, fileCount)
+			fileNames = make([]string, 0, fileCount)
+			shortPaths = make([]string, 0, fileCount)
 			for _, it := range r.meta.Batch {
 				names = append(names, it.TargetPath)
+				fileNames = append(fileNames, filepath.Base(it.TargetPath))
+				shortPaths = append(shortPaths, config.TildePath(it.TargetPath))
 			}
 			targetDisp = strings.Join(names, ", ")
 		} else if !r.meta.Existed {
 			action = "create"
 		}
+		addedL, removedL := p.computeDynamicSnapshotStats(r.meta)
 		sb.WriteString(fmt.Sprintf("- %s | %s | %s | %dB | %s\n",
 			r.meta.ID, r.meta.CreatedAt, action, r.meta.SizeBytes, targetDisp))
-		snapList = append(snapList, map[string]any{
-			"id":         r.meta.ID,
-			"created_at": r.meta.CreatedAt,
-			"action":     action,
-			"size_bytes": r.meta.SizeBytes,
-			"target":     targetDisp,
-		})
+		entry := map[string]any{
+			"id":            r.meta.ID,
+			"created_at":    r.meta.CreatedAt,
+			"action":        action,
+			"size_bytes":    r.meta.SizeBytes,
+			"target":        targetDisp,
+			"short_target":  strings.Join(shortPaths, ", "),
+			"short_paths":   shortPaths,
+			"file_count":    fileCount,
+			"primary_file":  fileNames[0],
+			"file_names":    fileNames,
+			"added_lines":   addedL,
+			"removed_lines": removedL,
+		}
+		if r.meta.VerifyCmd != "" {
+			entry["verify_cmd"] = r.meta.VerifyCmd
+		}
+		if r.meta.VerifyPassed != nil {
+			entry["verify_passed"] = *r.meta.VerifyPassed
+		}
+		snapList = append(snapList, entry)
 	}
 	if total > len(rows) {
 		sb.WriteString(fmt.Sprintf("... [showing %d of %d snapshots]\n", len(rows), total))
@@ -1915,14 +1941,14 @@ func closestLineHint(content, needle string) string {
 			continue
 		}
 		if t == anchor {
-			return fmt.Sprintf(" (closest match near line %d — inspect around that line with fs_read)", idx+1)
+			return fmt.Sprintf(" (closest match near line %d — inspect around that line with read_file)", idx+1)
 		}
 		if bestLine == 0 && (strings.Contains(strings.ToLower(t), anchorLower) || (len(t) >= 8 && strings.Contains(anchorLower, strings.ToLower(t)))) {
 			bestLine = idx + 1
 		}
 	}
 	if bestLine > 0 {
-		return fmt.Sprintf(" (closest match near line %d — inspect around that line with fs_read)", bestLine)
+		return fmt.Sprintf(" (closest match near line %d — inspect around that line with read_file)", bestLine)
 	}
 	return ""
 }

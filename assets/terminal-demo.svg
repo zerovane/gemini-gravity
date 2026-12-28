@@ -275,7 +275,7 @@
   <g class="scene-2">
     <text x="36" y="130" class="mono" fill="#3FB950" font-weight="700">❯</text>
     <g clip-path="url(#clip-s2-cmd1)">
-      <text x="56" y="130" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">term_run</tspan><tspan fill="#A5D6FF"> '{"command":"go test -race ./...","cwd":"~/Projects/app"}'</tspan></text>
+      <text x="56" y="130" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">exec_command</tspan><tspan fill="#A5D6FF"> '{"cmd":"go test -race ./...","workdir":"~/Projects/app"}'</tspan></text>
     </g>
 
     <g class="s2-l1">
@@ -286,7 +286,7 @@
     <g class="s2-p2">
       <text x="36" y="244" class="mono" fill="#3FB950" font-weight="700">❯</text>
       <g clip-path="url(#clip-s2-cmd2)">
-        <text x="56" y="244" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">term_wait</tspan><tspan fill="#A5D6FF"> '{"session_id":"pty_4","cursor":1420,"wait_seconds":15}'</tspan></text>
+        <text x="56" y="244" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">write_stdin</tspan><tspan fill="#A5D6FF"> '{"session_id":"pty_4","cursor":1420,"yield_time_ms":15000}'</tspan></text>
       </g>
     </g>
 
@@ -310,7 +310,7 @@
   <g class="scene-3">
     <text x="36" y="130" class="mono" fill="#3FB950" font-weight="700">❯</text>
     <g clip-path="url(#clip-s3-cmd1)">
-      <text x="56" y="130" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">writer_patch</tspan><tspan fill="#A5D6FF"> '{"path":"internal/router.go","file_hash":"657cda5d4aa6"}'</tspan></text>
+      <text x="56" y="130" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">apply_patch</tspan><tspan fill="#A5D6FF"> '{"path":"internal/router.go","file_hash":"657cda5d4aa6"}'</tspan></text>
     </g>
 
     <g class="s3-l1">
@@ -327,7 +327,7 @@
     <g class="s3-p2">
       <text x="36" y="308" class="mono" fill="#3FB950" font-weight="700">❯</text>
       <g clip-path="url(#clip-s3-cmd2)">
-        <text x="56" y="308" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">writer_revert</tspan><tspan fill="#A5D6FF"> '{"snapshot_id":"snap_179834_f4dbb4"}'</tspan></text>
+        <text x="56" y="308" class="mono"><tspan fill="#79C0FF">ggrav</tspan><tspan fill="#E6EDF3"> call </tspan><tspan fill="#D2A8FF">undo_patch</tspan><tspan fill="#A5D6FF"> '{"snapshot_id":"snap_179834_f4dbb4"}'</tspan></text>
       </g>
     </g>
 

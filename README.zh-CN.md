@@ -46,10 +46,10 @@ cd gemini-gravity
 | Gemini for macOS 真实痛点 | 直接挂载普通 MCP / 关联文件夹 | 接入 `gemini-gravity` 后 |
 | :--- | :--- | :--- |
 | **macOS 沙盒受限（`status 126`）** | 子进程继承客户端沙盒限制，读写项目或调本地 CLI 频繁报权限错误 | 沙盒内极薄 `stdio` 转发器桥接沙盒外 `launchd` 守护进程；自动使用本机开发证书签名固定标识符，目录授权一次后升级重编译不再反复弹窗 |
-| **~25 秒超时与频繁轮询** | `go test`、前端打包超 25 秒直接报错中断；短窗口轮询白白浪费单轮步数 | `18s` 宽同步窗口（`23s` 慢车道）让绝大多数编译一步跑完；超长任务转后台常驻 PTY，`term_wait`（20–21s）自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
+| **~25 秒超时与频繁轮询** | `go test`、前端打包超 25 秒直接报错中断；短窗口轮询白白浪费单轮步数 | `18s` 宽同步窗口（`23s` 慢车道）让绝大多数编译一步跑完；超长任务转后台常驻 PTY，`write_stdin`（20–21s）自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
 | **单轮步数墙与 Compact 失忆** | 单轮连续调用 ~25 步易触顶中断；长对话压缩后不仅自定义 MCP 掉线还会丢失进度 | 第 18 步自动注入水位预警，`checkpoint_note` 落盘本地断点账本并在下一轮第 1 步自动恢复记忆，配合 `0700` FIFO 副通道零外部 API Token 接力 |
 | **本地与远程 MCP 割裂且繁琐** | 挂多个 Node/Python MCP 冷启动慢，每次先搜再查 Schema 多耗一步 | 软链复用 `~/.claude.json`：300+ 本地与远程 HTTP/SSE 工具 `<1ms` 秒搜，匹配 `<=5` 个自动内联 `inputSchema`，自动跟随 Mac 系统代理 |
-| **串行读写改测耗尽步数** | 搜索后再读一遍拿指纹、逐个文件修改、改完再单跑测试，十几个步数瞬间耗尽 | `fs_search` 直出指纹，`fs_read` 单步批读 20 文件，`writer_patch` 支持跨文件原子事务（`files_json`）+ 同一步内联 `verify_cmd`（失败自动回滚） |
+| **串行读写改测耗尽步数** | 搜索后再读一遍拿指纹、逐个文件修改、改完再单跑测试，十几个步数瞬间耗尽 | `grep_files` 直出指纹，`read_file` 单步批读 20 文件，`apply_patch` 支持跨文件原子事务（`files_json`）+ 同一步内联 `verify_cmd`（失败自动回滚） |
 | **刷屏日志加速压缩与黑盒状态** | 几百行通过日志与进度条飞速撑爆上下文窗口；后台运行状态缺乏直观面板 | 智能日志脱水自动折叠成功刷屏行（100% 保留告警与失败报错块）；内置 `ggrav ui` 常驻本机回环纯本地实时审计与配置控制台 |
 
 ## 三个立竿见影的高频场景
@@ -73,10 +73,10 @@ ggrav call hub_list '{"refresh":true}'
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
-(promoted to async background PTY — call term_wait with session_id and cursor to continue)
+(promoted to async background PTY — call write_stdin with session_id and cursor to continue)
 ```
 
-遇到长时间无输出（例如走代理传大包卡死或重型编译），`term_wait` 超时会自动附上当前会话进程树的叶子子进程快照，1 轮就能分清是在密集计算还是网络挂起：
+遇到长时间无输出（例如走代理传大包卡死或重型编译），`write_stdin` 超时会自动附上当前会话进程树的叶子子进程快照，1 轮就能分清是在密集计算还是网络挂起：
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
@@ -85,7 +85,7 @@ session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
 
 ### 3. Hash 强校验多块原子补丁 + 秒级快照回滚
 
-彻底告别「改一处坏三处」：每次修改强制核对 `fs_read` 返回的 12 位 `file_hash`，通过 `临时文件 -> fsync -> 保留原权限 -> 原子 rename` 落盘，支持 `edits_json` 单次修改多处不相邻代码并输出局部精准 Diff；不传 ID 调用 `writer_revert` 即可查看历史快照并随时一键回滚。
+彻底告别「改一处坏三处」：每次修改强制核对 `read_file` 返回的 12 位 `file_hash`，通过 `临时文件 -> fsync -> 保留原权限 -> 原子 rename` 落盘，支持 `edits_json` 单次修改多处不相邻代码并输出局部精准 Diff；不传 ID 调用 `undo_patch` 即可查看历史快照并随时一键回滚。
 
 ## 架构概览
 
@@ -105,25 +105,25 @@ flowchart TB
 
 - **编译体积**：`~7 MB` 纯静态 Go 二进制（`CGO_ENABLED=0`，零外部依赖，内建完整 TLS/HTTP2 与 PTY 引擎）
 - **`stdio` 转发器冷启动**：`< 10 ms`
-- **快车道工具（`fs_tree` / `fs_read` / `hub_list`）**：`P99 < 20 ms`
-- **原子补丁 + 快照（`writer_patch`）**：`P99 < 30 ms`
+- **快车道工具（`list_dir` / `read_file` / `hub_list`）**：`P99 < 20 ms`
+- **原子补丁 + 快照（`apply_patch`）**：`P99 < 30 ms`
 - **守护进程空闲占用**：`< 25 MB` 内存，`0%` CPU（纯内核 Socket / FIFO 事件阻塞唤醒）
 
 ## 为什么坚持只暴露 12 个扁平工具？
 
 一次性把上百个嵌套 JSON Schema 塞给模型，既拖慢首字延迟、降低选工具准确率，又会成倍加速触发长对话压缩。`gemini-gravity` 将顶层工具严格收敛在 **12 个正交的扁平工具**，把无限扩展的下游生态统一收口在 `hub_*` 三件套之后：
 
-| 工具名 | 车道 | 权限提示 | 功能说明 |
+| 工具名（对齐 Codex） | 车道 | 权限提示 | 功能说明（100% 无感兼容旧别名） |
 | :--- | :--- | :--- | :--- |
-| `fs_tree` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（含 5 秒缓存） |
-| `fs_search` | Slow | 只读 | 高速代码检索（支持 `context_lines`），同时直接输出匹配文件的 `file_hash`，省去额外读取步数 |
-| `fs_read` | Fast | 只读 | 单文件或 `paths_json` 多文件（最多 20 个）单步批量读取并返回 `file_hash` |
+| `list_dir` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（兼容 `list_dir`） |
+| `grep_files` | Slow | 只读 | 高速代码/笔记检索（支持 `pattern`、`include`、`context_lines`），直出 `file_hash`（兼容 `grep_files`） |
+| `read_file` | Fast | 只读 | 单文件（`file_path`、`offset`、`limit`）或 `paths_json` 最多 20 文件单步批读，遇图片自动多模态直读（兼容 `read_file`） |
+| `view_image` | Fast | 只读 | 原生读取本地 `.png`/`.jpg`/`.gif`/`.webp` 截图或设计稿（上限 8 MiB），返回带宽高尺寸的多模态图片块 |
 | `git_status_diff` | Fast | 只读 | 查看 `git status --short` 及全局统计（`stat_only`）、单文件（`target`）或 `--cached` Diff |
-| `writer_patch` | Fast/Slow | 写入 | 单文件或跨文件原子事务补丁（`files_json`），支持同一步内跑 `verify_cmd`（失败自动回滚）与保存断点 |
-| `writer_revert` | Fast | 写入 | 按 `snapshot_id` 一键回滚单文件或批量事务；支持保存、查看与清除抗 Compact 失忆的跨轮断点账本 |
-| `term_run` | Slow | 执行 | `120x40` macOS PTY 执行命令（默认同步窗口 18 秒、上限 20 秒），退出自动对刷屏日志做智能脱水 |
-| `term_wait` | Slow | 只读 | 按 `cursor` 增量等待输出（默认 20 秒、上限 21 秒；静默超时附带子进程诊断，退出自动日志脱水） |
-| `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（按 `-PGID` 整组清理不留孤儿进程） |
+| `apply_patch` | Fast/Slow | 写入 | 4 级缩进自适应模糊匹配 + Codex `*** Begin Patch` 自由补丁 + `files_json` 多文件事务 + 内联 `verify_cmd`（兼容 `apply_patch`） |
+| `undo_patch` | Fast | 写入 | 改动时光机：按 `snapshot_id` 一键回滚单文件或批量事务，或读写防 Compact 跨轮断点账本（兼容 `undo_patch`） |
+| `exec_command` | Slow | 执行 | macOS 内核 Seatbelt（`sandbox-exec`）写入围栏保护的 `120x40` PTY（18–20s 同步窗口 + 智能日志脱水，兼容 `term_run`） |
+| `write_stdin` | Slow | 执行 | 合并交互与轮询：传 `chars` 输入内容，留空按 `cursor` 轮询 20s 输出（附子进程诊断），或发 `CTRL_C`/`STOP`（兼容 `write_stdin`、`term_input`） |
 | `hub_list` | Fast | 只读 | `<1ms` 搜索本地 `stdio` 与远程 HTTP/SSE 工具；匹配 `<=5` 个工具时自动内联 `inputSchema` |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
 | `hub_call` | Slow | 执行 | 调用下游本地或远程 MCP 工具（入参校验失败时自动附带缓存的 `inputSchema`，省去反查步数） |
@@ -150,12 +150,14 @@ flowchart TB
 常用 CLI 子命令（`~/.local/bin/ggrav` 或沙盒降级入口 `/tmp/gemini-gravity-$(id -u)/ggrav`）：
 
 ```bash
-ggrav ui                                       # 打开 127.0.0.1 常驻本地可视化实时日志与配置控制台
+ggrav setup                                    # 自动识别常用代码/笔记目录、复制接入命令并打开引导页
+ggrav allow ~/Downloads                        # 免重启热授权新文件夹（同步放行策略层与 Seatbelt 围栏）
+ggrav ui                                       # 打开 127.0.0.1 双层极简控制台（含改动时光机与开发者模式开关）
 ggrav logs -f                                  # 终端实时追踪工具调用流、耗时与批处理节省步数
 ggrav doctor                                   # 一键自检 Socket、FIFO 副通道、白名单目录与下游 MCP 状态
 ggrav status                                   # 查看守护进程版本、运行时长、活跃 PTY 与运行中 MCP 数
 ggrav tools                                    # 列出全部 12 个内置工具说明
-ggrav call fs_tree '{"path":"~/Documents"}'    # 命令行直调或沙盒压缩降级调用任意工具
+ggrav call list_dir '{"path":"~/Documents"}'    # 命令行直调或沙盒压缩降级调用任意工具
 ggrav reload                                   # 强制立即重载配置并刷新 MCP 缓存
 ggrav uninstall                                # 卸载守护进程与二进制（加 --purge 一并清空 ~/.gemini-gravity）
 ```

@@ -171,8 +171,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/logs", s.requireUIAuth(s.handleLogs))
 	mux.HandleFunc("/api/events", s.requireUIAuth(s.handleSSE))
 	mux.HandleFunc("/api/snapshots", s.requireUIAuth(s.handleSnapshots))
+	mux.HandleFunc("/api/snapshots/diff", s.requireUIAuth(s.handleSnapshotDiff))
 	mux.HandleFunc("/api/revert", s.requireUIAuth(s.handleRevert))
 	mux.HandleFunc("/api/roots", s.requireUIAuth(s.handleRoots))
+	mux.HandleFunc("/api/setup", s.requireUIAuth(s.handleSetup))
 	mux.HandleFunc("/api/checkpoint", s.requireUIAuth(s.handleCheckpoint))
 	mux.HandleFunc("/api/mcp/servers", s.requireUIAuth(s.handleMCPServers))
 	mux.HandleFunc("/api/hub/refresh", s.requireUIAuth(s.handleHubRefresh))
@@ -321,9 +323,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if res, err := s.backend.CallTool(ctx, "hub_list", map[string]any{}); err == nil && len(res.Content) > 0 {
 		hubOverview = res.Content[0].Text
 	}
+	shortRoots := make([]string, 0, len(roots))
+	for _, rt := range roots {
+		shortRoots = append(shortRoots, config.TildePath(rt))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"daemon":        daemonSt,
-		"allowed_roots": roots,
+		"allowed_roots": shortRoots,
 		"hub_overview":  hubOverview,
 	})
 }
@@ -411,7 +417,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(bridge.WithInternalUIContext(r.Context()), 3*time.Second)
 	defer cancel()
-	res, err := s.backend.CallTool(ctx, "writer_revert", map[string]any{"limit": 30})
+	res, err := s.backend.CallTool(ctx, "undo_patch", map[string]any{"limit": 30})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -421,6 +427,75 @@ func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 		snaps = res.Meta["snapshots"]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": snaps})
+}
+
+func (s *Server) handleSnapshotDiff(w http.ResponseWriter, r *http.Request) {
+	snapID := strings.TrimSpace(r.URL.Query().Get("id"))
+	if snapID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id query parameter is required"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	raw, err := s.backend.Call(ctx, "snapshots/diff", map[string]any{"snapshot_id": snapID})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	var out any
+	_ = json.Unmarshal(raw, &out)
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	if r.Method == http.MethodGet {
+		raw, err := s.backend.Call(ctx, "setup/inspect", nil)
+		if err != nil {
+			cfg, _ := config.ReadConfigReadOnly(s.paths)
+			var roots []string
+			if cfg != nil {
+				roots = cfg.AllowedRoots
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"setup": config.InspectSetupEnvironment(s.paths, roots)})
+			return
+		}
+		var out any
+		_ = json.Unmarshal(raw, &out)
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "GET or POST required"})
+		return
+	}
+	var params map[string]any
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&params); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	act, _ := params["action"].(string)
+	var rpcMethod string
+	switch act {
+	case "allow_roots":
+		rpcMethod = "roots/allow"
+	case "import_mcp":
+		rpcMethod = "setup/import_mcp"
+	case "reveal_skill", "copy_stdio":
+		rpcMethod = "setup/action"
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown setup action"})
+		return
+	}
+	raw, err := s.backend.Call(ctx, rpcMethod, params)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	var out any
+	_ = json.Unmarshal(raw, &out)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleRevert(w http.ResponseWriter, r *http.Request) {
@@ -437,7 +512,7 @@ func (s *Server) handleRevert(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	res, err := s.backend.CallTool(bridge.WithInternalUIContext(ctx), "writer_revert", map[string]any{"snapshot_id": body.SnapshotID})
+	res, err := s.backend.CallTool(bridge.WithInternalUIContext(ctx), "undo_patch", map[string]any{"snapshot_id": body.SnapshotID})
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

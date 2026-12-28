@@ -46,10 +46,10 @@ cd gemini-gravity
 | Real Pain in Gemini for macOS | Raw Local MCP / Connected Folders | With `gemini-gravity` |
 | :--- | :--- | :--- |
 | **macOS Sandbox (`status 126`)** | Child MCP processes inherit App Sandbox restrictions and fail on developer paths | Thin sandbox-safe `stdio` shim bridges to a user-owned `launchd` daemon; TCC-stable code signing remembers `~/Documents` access across upgrades |
-| **~25s Hard Tool Timeout** | `go test`, `npm run build`, or slow `git` calls get severed mid-flight | `18s` sync PTY window (`23s` slow lane) finishes most builds in 1 step; longer runs auto-promote to persistent PTYs (`21s` `term_wait` + live leaf PID) |
+| **~25s Hard Tool Timeout** | `go test`, `npm run build`, or slow `git` calls get severed mid-flight | `18s` sync PTY window (`23s` slow lane) finishes most builds in 1 step; longer runs auto-promote to persistent PTYs (`21s` `write_stdin` + live leaf PID) |
 | **Turn Step Wall & Compaction Amnesia** | Hitting ~25–30 steps aborts a turn; compaction drops custom MCPs & mid-task progress | Step-18 watermark warning + local `checkpoint.json` auto-injected on Step 1 of the next turn + `0700` FIFO bridge (zero external API tokens) |
 | **Local & Remote MCP Sprawl** | Mounting 7–10 `stdio` MCPs cold-spawns runtimes; remote HTTP/SSE MCPs aren't supported natively | Symlink `~/.claude.json`: `<1ms` search across 300+ local/remote tools, auto-inlined `inputSchema` when `<=5` match, macOS system proxy & idle eviction |
-| **Serial Edits & Rollbacks** | Per-file reads/edits burn 10+ steps; full-file overwrites risk losing code | `fs_search` emits inline `file_hash`, `fs_read` batches 20 files, and `writer_patch` runs transactional `files_json` + inline `verify_cmd` (`rollback_on_fail`) |
+| **Serial Edits & Rollbacks** | Per-file reads/edits burn 10+ steps; full-file overwrites risk losing code | `grep_files` emits inline `file_hash`, `read_file` batches 20 files, and `apply_patch` runs transactional `files_json` + inline `verify_cmd` (`rollback_on_fail`) |
 | **Noisy Logs & Black-Box State** | Passing test boilerplate & ANSI/`\r` progress bars flood context and trigger early compaction | Smart log dehydration folds passing boilerplate (keeping 100% of warnings & error hunks) + resident local console (`ggrav ui`) |
 
 ## Three Workflows That Change Daily Use
@@ -73,10 +73,10 @@ Commands that finish within 18 seconds (configurable up to 20s) return synchrono
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
-(promoted to async background PTY — call term_wait with session_id and cursor to continue)
+(promoted to async background PTY — call write_stdin with session_id and cursor to continue)
 ```
 
-If a command goes silent (for example, a stalled proxy upload or a slow compile), `term_wait` automatically attaches a live subprocess snapshot on timeout instead of leaving the agent guessing:
+If a command goes silent (for example, a stalled proxy upload or a slow compile), `write_stdin` automatically attaches a live subprocess snapshot on timeout instead of leaving the agent guessing:
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
@@ -85,11 +85,11 @@ session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
 
 ### 3. Atomic Multi-Hunk Patching with Instant Snapshot Rollback
 
-Every edit verifies the exact 12-character SHA-256 prefix (`file_hash`) from `fs_read`, writes via `temp -> fsync -> chmod -> rename`, and records a lightweight single-file snapshot:
+Every edit verifies the exact 12-character SHA-256 prefix (`file_hash`) from `read_file`, writes via `temp -> fsync -> chmod -> rename`, and records a lightweight single-file snapshot:
 
 - **Never clobber concurrent edits**: Stale `file_hash` values fail fast before touching disk.
 - **Multi-hunk in one round-trip**: Pass `edits_json` to update multiple non-contiguous blocks atomically.
-- **One-step undo & snapshot history**: `writer_revert` restores the exact prior bytes by `snapshot_id`, or lists recent snapshots when `snapshot_id` is omitted.
+- **One-step undo & snapshot history**: `undo_patch` restores the exact prior bytes by `snapshot_id`, or lists recent snapshots when `snapshot_id` is omitted.
 
 ## Architecture
 
@@ -109,25 +109,25 @@ flowchart TB
 
 - **Binary size**: `~7 MB` static Go binary (`CGO_ENABLED=0`, zero external dependencies, full TLS/HTTP2 + PTY stack)
 - **Cold start (`stdio` shim)**: `< 10 ms`
-- **Fast-lane tools (`fs_tree`, `fs_read`, `hub_list`)**: `P99 < 20 ms`
-- **Atomic patch + snapshot (`writer_patch`)**: `P99 < 30 ms`
+- **Fast-lane tools (`list_dir`, `read_file`, `hub_list`)**: `P99 < 20 ms`
+- **Atomic patch + snapshot (`apply_patch`)**: `P99 < 30 ms`
 - **Idle daemon footprint**: `< 25 MB` RAM, `0%` CPU (pure kernel event/pipe waits)
 
 ## Why Exactly 12 Flat-Schema Tools?
 
 Dumping dozens of deeply nested schemas into an LLM context degrades tool-selection accuracy and accelerates context compaction. `gemini-gravity` keeps its top-level surface fixed at **12 flat, orthogonal tools** while routing unlimited downstream MCP tools behind `hub_list` / `hub_schema` / `hub_call`:
 
-| Tool | Lane | Hint | Purpose |
+| Tool (Codex-Aligned) | Lane | Hint | Purpose (Legacy Alias Preserved) |
 | :--- | :--- | :--- | :--- |
-| `fs_tree` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build folders (5s cache) |
-| `fs_search` | Slow | `readOnly` | Ripgrep search (`context_lines`, smart-case, hidden configs) returning inline `file_hash` per matched file |
-| `fs_read` | Fast | `readOnly` | Single-file or multi-file batch (`paths_json`, up to 20 files) reader returning `file_hash` in 1 step |
+| `list_dir` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build folders (`list_dir`) |
+| `grep_files` | Slow | `readOnly` | Ripgrep search (`pattern`, `include`, `context_lines`) returning inline `file_hash` per matched file (`grep_files`) |
+| `read_file` | Fast | `readOnly` | Single-file (`file_path`, `offset`, `limit`) or 20-file `paths_json` batch reader + image auto-routing (`read_file`) |
+| `view_image` | Fast | `readOnly` | Load local `.png`/`.jpg`/`.gif`/`.webp` images (up to 8 MiB) as native multimodal MCP image blocks with dimensions |
 | `git_status_diff` | Fast | `readOnly` | Concise `git status --short` plus working-tree, `--cached`, `stat_only`, or single-file `target` diff |
-| `writer_patch` | Fast/Slow | Write | Atomic single/multi-file (`files_json`) patch + optional inline `verify_cmd` (`rollback_on_fail`) & `checkpoint_note` |
-| `writer_revert` | Fast | Write | Instant single/batch rollback by `snapshot_id`, or save/inspect/clear compaction-proof task checkpoints |
-| `term_run` | Slow | Exec | `120x40` macOS PTY (`18s` default / `20s` max sync window) with smart boilerplate log dehydration |
-| `term_wait` | Slow | `readOnly` | Incremental `cursor` polling (up to `21s`) with active subprocess diagnostics & exit log dehydration |
-| `term_input` | Fast | Exec | Send stdin text, `CTRL_C`, or `STOP` (terminates full `-PGID` process tree) |
+| `apply_patch` | Fast/Slow | Write | 4-tier indentation-adaptive fuzzy patching + Codex `*** Begin Patch` freeform grammar + `files_json` + inline `verify_cmd` (`apply_patch`) |
+| `undo_patch` | Fast | Write | Change Time Machine: restore single/batch `snapshot_id` or manage compaction-proof checkpoints (`undo_patch`) |
+| `exec_command` | Slow | Exec | `120x40` macOS PTY protected by kernel Seatbelt (`sandbox-exec`) write-fence (`18s`–`20s` sync window) (`term_run`) |
+| `write_stdin` | Slow | Exec | Unified Codex PTY interaction: pass `chars` for stdin, omit `chars` to poll up to `20s` (`cursor` + leaf PID), or `signal` `CTRL_C`/`STOP` (`write_stdin`, `term_input`) |
 | `hub_list` | Fast | `readOnly` | `<1ms` search across local `stdio` & remote HTTP/SSE MCP tools; auto-inlines `inputSchema` when `<=5` match |
 | `hub_schema` | Fast | `readOnly` | Fetch full JSON input schema on demand for a single `server.tool` |
 | `hub_call` | Slow | Exec | Invoke downstream local `stdio` or remote HTTP/SSE MCP tools (auto-attaches cached `inputSchema` on arg errors) |
@@ -154,12 +154,14 @@ All runtime state lives under `~/.gemini-gravity/` (`0700`). Both **`config.json
 Handy CLI commands (`~/.local/bin/ggrav` or `/tmp/gemini-gravity-$(id -u)/ggrav`):
 
 ```bash
-ggrav ui                                       # Open 127.0.0.1 resident local live call & config console
+ggrav setup                                    # Auto-discover workspace folders, copy MCP command & open console
+ggrav allow ~/Downloads                        # Live hot-grant folder access to policy guard & Seatbelt fence
+ggrav ui                                       # Open 127.0.0.1 two-layer calm console (+ Developer Mode switch)
 ggrav logs -f                                  # Stream real-time sanitized tool calls & batch step savings
 ggrav doctor                                   # Health check for socket, FIFO bridge, roots & hub
 ggrav status                                   # Live daemon uptime, active PTYs & running MCP count
 ggrav tools                                    # List all 12 built-in tools
-ggrav call fs_tree '{"path":"~/Documents"}'    # Direct CLI / sandbox-fallback tool invocation
+ggrav call list_dir '{"path":"~/Documents"}'    # Direct CLI / sandbox-fallback tool invocation
 ggrav reload                                   # Force immediate config & hub cache reload
 ggrav uninstall                                # Remove daemon & binaries (add --purge to delete ~/.gemini-gravity)
 ```

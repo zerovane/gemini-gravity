@@ -54,6 +54,12 @@ func main() {
 		case "doctor":
 			runDoctor()
 			return
+		case "setup", "init":
+			runSetup(os.Args[2:])
+			return
+		case "allow":
+			runAllow(os.Args[2:])
+			return
 		case "ui":
 			runUI(os.Args[2:])
 			return
@@ -68,7 +74,7 @@ func main() {
 			fmt.Printf("%s %s\n", mcp.ServerName, protocol.Version)
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | ui [--port N] [--no-open] [--foreground] [--rotate-token] | logs [-n N] [-f] | call <tool> [json|--stdin] | tools | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | setup | allow <dir...> | ui [--port N] [--no-open] [--foreground] [--rotate-token] | logs [-n N] [-f] | call <tool> [json|--stdin] | tools | status | reload | doctor | daemon | uninstall [--purge] | version\n", os.Args[1])
 			os.Exit(2)
 		}
 	}
@@ -468,6 +474,166 @@ func runUI(rawArgs []string) {
 	if err := srv.Serve(ctx, ln); err != nil {
 		fmt.Fprintf(os.Stderr, "ui server error: %v\n", err)
 		os.Exit(1)
+	}
+}
+
+func runAllow(rawArgs []string) {
+	if len(rawArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "usage: ggrav allow <dir> [dir2...]  (e.g. ggrav allow ~/Developer .)")
+		os.Exit(2)
+	}
+	resolvedArgs := make([]string, 0, len(rawArgs))
+	for _, a := range rawArgs {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(config.ExpandHome(a)); err == nil {
+			resolvedArgs = append(resolvedArgs, abs)
+		} else {
+			resolvedArgs = append(resolvedArgs, a)
+		}
+	}
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	raw, err := client.Call(ctx, "roots/allow", map[string]any{"dirs": resolvedArgs})
+	cancel()
+	if err == nil {
+		var resp struct {
+			ShortRoots []string `json:"short_allowed_roots"`
+			Added      []string `json:"added"`
+		}
+		_ = json.Unmarshal(raw, &resp)
+		if len(resp.Added) > 0 {
+			fmt.Printf("✓ Granted workspace access (live hot-reloaded): %s\n", strings.Join(resp.Added, ", "))
+		} else {
+			fmt.Println("✓ Directory already covered by allowed_roots.")
+		}
+		fmt.Printf("  Active allowed_roots (%d): %s\n", len(resp.ShortRoots), strings.Join(resp.ShortRoots, ", "))
+		return
+	}
+
+	roots, added, mErr := config.MergeAllowedRoots(paths, resolvedArgs)
+	if mErr != nil {
+		fmt.Fprintf(os.Stderr, "allow directory failed: %v\n", mErr)
+		os.Exit(1)
+	}
+	shortRoots := make([]string, 0, len(roots))
+	for _, r := range roots {
+		shortRoots = append(shortRoots, config.TildePath(r))
+	}
+	if len(added) > 0 {
+		fmt.Printf("✓ Saved workspace access to config.json: %s\n", strings.Join(added, ", "))
+	} else {
+		fmt.Println("✓ Directory already in config.json allowed_roots.")
+	}
+	fmt.Printf("  Active allowed_roots (%d): %s\n", len(shortRoots), strings.Join(shortRoots, ", "))
+}
+
+func runSetup(rawArgs []string) {
+	fs := flag.NewFlagSet("setup", flag.ExitOnError)
+	noOpen := fs.Bool("no-open", false, "Do not open Finder or browser console automatically")
+	importMCP := fs.String("import-mcp", "", "Optional external MCP source to import (claude_code, cursor, claude_desktop)")
+	symlinkMCP := fs.Bool("symlink-mcp", false, "Symlink mcp.json to --import-mcp instead of merging")
+	_ = fs.Parse(rawArgs)
+
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	fetchEnv := func() (config.SetupEnvironment, error) {
+		qctx, qcancel := context.WithTimeout(context.Background(), 3*time.Second)
+		raw, qErr := client.Call(qctx, "setup/inspect", nil)
+		qcancel()
+		if qErr == nil {
+			var wrap struct {
+				Setup config.SetupEnvironment `json:"setup"`
+			}
+			if json.Unmarshal(raw, &wrap) == nil && wrap.Setup.StdioCommand != "" {
+				return wrap.Setup, nil
+			}
+		}
+		cfg, cErr := config.LoadOrInitConfig(paths)
+		if cErr != nil {
+			return config.SetupEnvironment{}, cErr
+		}
+		_, _ = config.LoadOrInitMCPConfig(paths)
+		return config.InspectSetupEnvironment(paths, cfg.AllowedRoots), nil
+	}
+
+	env, err := fetchEnv()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init config failed: %v\n", err)
+		os.Exit(1)
+	}
+	mode := "merge"
+	if *symlinkMCP {
+		mode = "symlink"
+	}
+
+	chosenSource := strings.TrimSpace(*importMCP)
+	if chosenSource == "" && env.CurrentMCPCount == 0 {
+		for _, ext := range env.ExternalMCPs {
+			if ext.Exists && ext.ServerCount > 0 {
+				chosenSource = ext.ID
+				break
+			}
+		}
+	}
+	if chosenSource != "" {
+		ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
+		raw, iErr := client.Call(ictx, "setup/import_mcp", map[string]any{"source": chosenSource, "mode": mode})
+		icancel()
+		if iErr == nil {
+			var res map[string]any
+			_ = json.Unmarshal(raw, &res)
+			if sum, _ := res["summary"].(string); sum != "" {
+				fmt.Printf("✓ %s\n", sum)
+			}
+		} else if _, sum, lErr := config.ImportExternalMCP(paths, chosenSource, mode); lErr == nil && sum != "" {
+			fmt.Printf("✓ %s\n", sum)
+		}
+		if refreshed, rErr := fetchEnv(); rErr == nil {
+			env = refreshed
+		}
+	}
+
+	copied := false
+	if !*noOpen {
+		pb := exec.Command("/usr/bin/pbcopy")
+		pb.Stdin = strings.NewReader(env.StdioCommand)
+		if pb.Run() == nil {
+			copied = true
+		}
+		_ = exec.Command("/usr/bin/open", "-R", env.SkillPath).Start()
+	}
+
+	fmt.Printf("\ngemini-gravity v%s Quick Setup Ready\n", protocol.Version)
+	fmt.Printf("  Allowed Folders : %s\n", strings.Join(env.ShortAllowedRoots, ", "))
+	fmt.Printf("  Downstream MCPs : %d configured\n\n", env.CurrentMCPCount)
+	fmt.Println("Step 1 — In Gemini for macOS -> Settings -> Connectors -> Custom Apps -> Local MCP:")
+	fmt.Println("  Name    : gemini-gravity")
+	if copied {
+		fmt.Printf("  Command : %s  (✓ already copied to your clipboard — just press Cmd+V!)\n\n", env.StdioCommand)
+	} else {
+		fmt.Printf("  Command : %s\n\n", env.StdioCommand)
+	}
+	fmt.Println("Step 2 — In Gemini for macOS -> Settings -> Skills:")
+	if !*noOpen {
+		fmt.Printf("  Drag & drop the highlighted Finder file: %s\n\n", env.ShortSkillPath)
+	} else {
+		fmt.Printf("  Import file: %s\n\n", env.ShortSkillPath)
+	}
+	fmt.Println("Step 3 — Paste this first test message in Gemini:")
+	fmt.Printf("  %q\n\n", "用 gravity 检查下当前本地工作区连接状态，顺便列出已复用的本机 MCP 工具")
+
+	if !*noOpen {
+		sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_, _ = client.Call(sctx, "ui/open", map[string]any{"open": true, "rotate": false})
+		scancel()
 	}
 }
 

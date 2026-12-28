@@ -103,7 +103,8 @@ func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
 		}
 	}
 	if !allowed {
-		return "", fmt.Errorf("access denied: path %q is outside allowed_roots", rawPath)
+		hintDir := config.SuggestAllowTarget(resolved)
+		return "", fmt.Errorf("access denied: path %q is outside allowed_roots (run 'ggrav allow %s' in Terminal or click '+ Allow' in 'ggrav ui' to grant access immediately)", rawPath, hintDir)
 	}
 
 	if isDeniedPath(resolved, cfg.DenyPathPatterns) {

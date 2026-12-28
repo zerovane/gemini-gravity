@@ -22,7 +22,7 @@ echo "[1/4] Building gemini-gravity..."
 TMP_BIN="${BIN_PATH}.tmp.$$"
 CODE_VER="$(awk -F'"' '/var Version =/ {print $2; exit}' "${REPO_DIR}/internal/protocol/types.go")"
 TAG_VER="$(cd "${REPO_DIR}" && git describe --tags --exact-match 2>/dev/null | sed 's/^v//' || true)"
-BUILD_VER="${TAG_VER:-${CODE_VER:-0.3.0}}"
+BUILD_VER="${TAG_VER:-${CODE_VER:-0.4.0}}"
 (cd "${REPO_DIR}" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X gemini-gravity/internal/protocol.Version=${BUILD_VER}" -o "${TMP_BIN}" ./cmd/gemini-gravity)
 chmod 755 "${TMP_BIN}"
 xattr -cr "${TMP_BIN}" 2>/dev/null || true
@@ -36,7 +36,7 @@ mv -f "${TMP_BIN}" "${BIN_PATH}"
 ln -sf "${BIN_PATH}" "${INSTALL_DIR}/ggrav"
 
 echo "[2/4] Updating macOS launchd host-bridge plist..."
-TMP_PLIST="${PLIST_PATH}.tmp.$$"
+TMP_PLIST="/tmp/com.gemini-gravity.daemon.plist.$$"
 cat > "${TMP_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

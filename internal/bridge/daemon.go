@@ -45,8 +45,9 @@ type Router struct {
 	providers map[string]protocol.ToolProvider
 	lanes     map[string]protocol.Lane
 
-	fastSem chan struct{}
-	slowSem chan struct{}
+	fastSem  chan struct{}
+	slowSem  chan struct{}
+	doomLoop doomLoopGuard
 }
 
 func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig) *Router {
@@ -77,7 +78,24 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 	r.RegisterProvider(fsProv)
 	r.RegisterProvider(ptyProv)
 	r.RegisterProvider(hubProv)
+	r.registerLegacyAliases(fsProv, ptyProv)
 	return r
+}
+
+func (r *Router) registerLegacyAliases(fsProv protocol.ToolProvider, ptyProv protocol.ToolProvider) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for alias, canonical := range legacyToolAliases {
+		if p, ok := r.providers[canonical]; ok {
+			r.providers[alias] = p
+			r.lanes[alias] = r.lanes[canonical]
+		}
+	}
+	// Preserve legacy term_input (Fast) and term_wait (Slow) dispatch for backwards compatibility
+	r.providers["term_input"] = ptyProv
+	r.lanes["term_input"] = protocol.LaneFast
+	r.providers["term_wait"] = ptyProv
+	r.lanes["term_wait"] = protocol.LaneSlow
 }
 
 func (r *Router) maybeAutoReloadConfig() {
@@ -102,6 +120,7 @@ func (r *Router) maybeAutoReloadConfig() {
 	if !info.ModTime().Equal(r.cfgModTime) {
 		r.cfgModTime = info.ModTime()
 		r.guard.UpdateConfig(cfg)
+		r.doomLoop.Reset()
 	}
 	r.cfgMu.Unlock()
 }
@@ -332,17 +351,23 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 	}
 
 	cfg := r.guard.Config()
+	canonicalName := canonicalToolName(name)
 	hasVerifyCmd := false
 	if vc, ok := args["verify_cmd"].(string); ok && strings.TrimSpace(vc) != "" {
 		hasVerifyCmd = true
 	}
-	if (name == "hub_list" && args["refresh"] == true) || name == "hub_schema" || (name == "writer_patch" && hasVerifyCmd) {
+	if (canonicalName == "hub_list" && args["refresh"] == true) || canonicalName == "hub_schema" || (canonicalName == "apply_patch" && hasVerifyCmd) {
 		lane = protocol.LaneSlow
 	}
 	isInternalUI := IsInternalUIContext(parentCtx)
 	turnNum, stepNum := 0, 0
 	if !isInternalUI {
 		turnNum, stepNum = r.tracker.BeginStep(cfg.TurnGapSec)
+		if blockedMsg, blocked := r.doomLoop.CheckBeforeCall(turnNum, canonicalName, args); blocked {
+			_, _, _ = r.tracker.FinishStep(turnNum, stepNum, cfg.StepWarnThreshold, 0)
+			r.guard.Audit(name, args, "doom_loop_blocked", 0, blockedMsg)
+			return protocol.ErrorResult(blockedMsg)
+		}
 	}
 	sem := r.slowSem
 	timeout := time.Duration(cfg.SlowTimeoutMS) * time.Millisecond
@@ -372,6 +397,7 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		if !isInternalUI {
+			r.doomLoop.RecordOutcome(turnNum, canonicalName, args, true, err.Error())
 			_, _, _ = r.tracker.FinishStep(turnNum, stepNum, cfg.StepWarnThreshold, 0)
 			r.guard.Audit(name, args, "error", latency, err.Error())
 		}
@@ -438,6 +464,7 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 		if warned {
 			res.Meta["step_warning"] = true
 		}
+		r.doomLoop.RecordOutcome(turnNum, canonicalName, args, res.IsError, errMsg)
 		r.guard.AuditWithSteps(name, args, status, latency, errMsg, stepsSaved)
 	}
 	return res
@@ -458,6 +485,7 @@ func (r *Router) Reload() error {
 	}
 	r.cfgMu.Unlock()
 	r.guard.UpdateConfig(cfg)
+	r.doomLoop.Reset()
 	r.hubProv.Reload(mcpCfg)
 	return nil
 }
@@ -612,6 +640,82 @@ func (r *Router) SetAllowedRoots(params map[string]any) (map[string]any, error) 
 	return map[string]any{"allowed_roots": cleaned}, nil
 }
 
+func (r *Router) AllowRoots(params map[string]any) (map[string]any, error) {
+	rawList, _ := params["dirs"].([]any)
+	dirs := make([]string, 0, len(rawList))
+	for _, item := range rawList {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			dirs = append(dirs, strings.TrimSpace(s))
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("at least one directory is required")
+	}
+	roots, added, err := config.MergeAllowedRoots(r.paths, dirs)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.Reload()
+	shortRoots := make([]string, 0, len(roots))
+	for _, rt := range roots {
+		shortRoots = append(shortRoots, config.TildePath(rt))
+	}
+	return map[string]any{
+		"allowed_roots":       roots,
+		"short_allowed_roots": shortRoots,
+		"added":               added,
+	}, nil
+}
+
+func (r *Router) InspectSetup() map[string]any {
+	env := config.InspectSetupEnvironment(r.paths, r.guard.Config().AllowedRoots)
+	return map[string]any{"setup": env}
+}
+
+func (r *Router) ImportExternalMCP(ctx context.Context, params map[string]any) (map[string]any, error) {
+	source, _ := params["source"].(string)
+	mode, _ := params["mode"].(string)
+	if mode == "" {
+		mode = "merge"
+	}
+	count, summary, err := config.ImportExternalMCP(r.paths, source, mode)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.Reload()
+	go func() {
+		bgCtx, cancel := context.WithTimeout(WithInternalUIContext(context.Background()), 15*time.Second)
+		defer cancel()
+		_ = r.CallTool(bgCtx, "hub_list", map[string]any{"refresh": true})
+	}()
+	return map[string]any{
+		"imported": count,
+		"summary":  summary,
+		"setup":    config.InspectSetupEnvironment(r.paths, r.guard.Config().AllowedRoots),
+	}, nil
+}
+
+func (r *Router) PerformSetupAction(params map[string]any) (map[string]any, error) {
+	act, _ := params["action"].(string)
+	binPath, skillPath := config.ResolvePreferredBinaryAndSkill(r.paths)
+	switch act {
+	case "reveal_skill":
+		if err := exec.Command("/usr/bin/open", "-R", skillPath).Start(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "skill_path": config.TildePath(skillPath)}, nil
+	case "copy_stdio":
+		cmd := exec.Command("/usr/bin/pbcopy")
+		cmd.Stdin = strings.NewReader(binPath + " --transport stdio")
+		if err := cmd.Run(); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "stdio_command": binPath + " --transport stdio"}, nil
+	default:
+		return nil, fmt.Errorf("unknown setup action %q", act)
+	}
+}
+
 func (r *Router) Shutdown() {
 	r.ptyProv.ShutdownAll()
 	r.hubProv.ShutdownAll()
@@ -739,6 +843,33 @@ func (r *Router) DispatchRPC(ctx context.Context, req protocol.RPCRequest) proto
 		return protocol.RPCResponse{ID: req.ID, Result: res}
 	case "roots/set":
 		res, err := r.SetAllowedRoots(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "roots/allow":
+		res, err := r.AllowRoots(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "snapshots/diff":
+		snapID, _ := req.Params["snapshot_id"].(string)
+		res, err := r.fsProv.InspectSnapshotDiff(snapID)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "setup/inspect":
+		return protocol.RPCResponse{ID: req.ID, Result: r.InspectSetup()}
+	case "setup/import_mcp":
+		res, err := r.ImportExternalMCP(ctx, req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "setup/action":
+		res, err := r.PerformSetupAction(req.Params)
 		if err != nil {
 			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
 		}

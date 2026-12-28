@@ -229,10 +229,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		SchemaVersion:  SchemaVersion,
 		DefaultProfile: "default",
-		AllowedRoots: []string{
-			filepath.Join(home, "Documents"),
-			filepath.Join(home, "Projects"),
-		},
+		AllowedRoots:   DiscoverDefaultAllowedRoots(home),
 		DenyPathPatterns: []string{
 			".env",
 			".env.*",
@@ -381,7 +378,14 @@ func SaveConfig(path string, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(path, append(b, '\n'), 0o600)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func LoadOrInitMCPConfig(paths Paths) (*MCPConfig, error) {

@@ -1,40 +1,36 @@
 ---
 name: gemini-gravity
-description: Use gemini-gravity local MCP tools for macOS local code exploration, safe atomic patching with snapshots, persistent PTY terminal execution, and downstream local MCP routing.
+description: Use gemini-gravity Codex-aligned local MCP tools for macOS workspace exploration, fuzzy/freeform apply_patch with Change Time Machine undo, Seatbelt-sandboxed PTY execution, multimodal image inspection, and downstream local MCP routing.
 ---
 
-# Gemini Gravity Local Engineering Workflow
+# Gemini Gravity Local Engineering & Workspace Workflow
 
-When working on local codebases or running local tasks through `gemini-gravity`, follow this disciplined workflow:
+When working on local codebases, notes, spreadsheets, or terminal tasks through `gemini-gravity`, follow this disciplined workflow:
 
-## 1. High-Density Exploration & Zero-Waste Reads (Fast Lane)
-- Start with `fs_tree` or `fs_search` (`context_lines: 3`, smart-case & hidden configs enabled). `fs_search` outputs an inline `[file_hashes]` block — when the matched snippet gives sufficient context, pass that `file_hash` straight to `writer_patch` and skip a redundant `fs_read` step.
-- **Batch multiple file reads into 1 step**: Whenever inspecting 2+ files (up to 20), pass `paths_json` (`'["a.go", {"path":"b.go","start_line":1,"end_line":120}]'`) to `fs_read`.
-- Offload external web/documentation research that doesn't edit local files to Gemini's native built-in subagents (zero external API tokens, independent step pool), reserving main-turn steps for local code actions.
-- Use `git_status_diff` (`stat_only: true` or `target: "path"`) to check working-tree state.
+## 1. High-Density Exploration, Batch Reads & Multimodal Vision
+- Start with `list_dir` or `grep_files` (`context_lines: 3`, smart-case & hidden configs enabled). `grep_files` outputs an inline `[file_hashes]` block — pass that `file_hash` straight to `apply_patch` when context suffices.
+- **Batch multiple file reads into 1 step**: Pass `paths_json` (`'["a.go", {"path":"b.go","start_line":1,"end_line":120}]'`) to `read_file` (up to 20 files in 1 call).
+- **Local Visual Inspection**: Call `view_image(path)` (or `read_file` on `.png`/`.jpg`/`.gif`/`.webp`) to inspect local UI screenshots, charts, or design mocks directly.
+- Use `git_status_diff` (`stat_only: true` or `target: "path"`) to inspect Git working-tree state.
 
 ## 2. Plan Before Non-Trivial Edits
-- For multi-file refactors or architecture changes, present a concise outcome-focused plan and confirm before calling `writer_patch`.
+- For multi-file refactors or architecture changes, present a concise outcome-focused plan and confirm before calling `apply_patch`.
 
-## 3. Atomic Patching + Inline Verification (`verify_cmd`) in 1 Step
-- Always pass the latest 12-char `file_hash` (from `fs_search` or `fs_read`) to `writer_patch` with `old_text`/`new_text` or `edits_json`.
-- **Batch multi-file edits**: Pass `files_json` to validate and commit up to 20 files all-or-nothing under one `snap_batch_...` snapshot.
-- **Patch + Test + Auto-Rollback in 1 step**: Pass `verify_cmd` (e.g. `"go test ./internal/fs/..."`) and `rollback_on_fail: true` directly on `writer_patch` so build/test verification runs immediately without a separate `term_run` step (and auto-reverts cleanly if verification fails).
+## 3. Codex-Grade Atomic Patching (`apply_patch`) + Time Machine (`undo_patch`)
+- **Two flexible patch styles** (both automatically backed up in Change Time Machine before touching disk):
+  1. **Codex Freeform Patch (`patch`)**: Pass `*** Begin Patch` ... `*** End Patch` (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`) with `@@` context hunks and `workdir`.
+  2. **Hash-Verified Structured Patch**: Pass `path`, `file_hash`, and `old_text`/`new_text` (or `edits_json` / `files_json` up to 20 files). Includes indentation-adaptive fuzzy matching so minor whitespace/tab differences resolve cleanly when unique.
+- **Patch + Test + Auto-Rollback in 1 step**: Pass `verify_cmd` and `rollback_on_fail: true` on `apply_patch` to verify builds/tests inline and auto-revert on failure. Use `undo_patch` anytime to list or restore snapshots.
 
-## 4. Persistent PTY & Anti-Compaction Output Dehydration
-- Run builds or scripts via `term_run` (`sync_wait_sec` default `18s`, max `20s`; `PYTHONUNBUFFERED=1` & `PAGER=cat` auto-injected; passing boilerplate logs are smartly dehydrated unless `raw_output: true`).
-- When promoted to async (`status: "running"`), poll via `term_wait` (`wait_seconds` default `20s`, max `21s`) with `session_id` and `cursor`. Stop background servers cleanly via `term_input(signal: "STOP")`.
+## 4. Seatbelt-Protected PTY (`exec_command` & `write_stdin`)
+- Run commands via `exec_command` (`cmd`, `workdir`, `yield_time_ms` default `18000`, max `20000`). Filesystem writes inside shell commands are kernel-locked by macOS Seatbelt (`sandbox-exec`) to allowed workspace folders + `/tmp`.
+- When promoted to async (`status: "running"`), call `write_stdin` with `session_id` and `cursor`: pass `chars: ""` (or omit `chars`) to poll output up to 20s, pass text in `chars` to send interactive input, or pass `signal: "STOP"` to terminate the entire process group.
 
 ## 5. 2-Step Downstream Local & Remote MCP Hub
-- `hub_list(query: "<keyword>")` searches cached local `stdio` and remote HTTP/SSE tools in `<1ms` and **automatically inlines `inputSchema`** whenever `<= 5` tools match — go straight to `hub_call` without calling `hub_schema` (call `hub_schema` only when `> 5` tools matched). If `hub_call` fails validation, its error automatically includes the cached `inputSchema`.
+- `hub_list(query: "<keyword>")` searches cached local `stdio` and remote HTTP/SSE tools in `<1ms` and **automatically inlines `inputSchema`** whenever `<= 5` tools match — go straight to `hub_call` (use `hub_schema` only when `> 5` tools match).
 
-## 6. Turn-Step Watermark & Compaction-Proof Checkpoints
-- When `[gravity: step_watermark ...]` appears (default step 18), do not rush into Google's ~25–30 single-turn step wall: finish the current atomic edit, save progress via `checkpoint_note` on `writer_patch` or `writer_revert`, and present a 1-tap continuation prompt to the user. The daemon automatically resets the turn step counter and re-injects `[gravity: active_checkpoint]` on Step 1 of the next turn (surviving cloud context compaction). Pass `clear_checkpoint: true` to `writer_revert` once the multi-turn task finishes.
-
-## 7. Compaction Fallback Bridge & 24/7 Resident Local Console
-- If `custom_local_mcp__*` tools are dropped after context compaction, invoke the same daemon via `client:run_command` (`RequiresNetworkAccess: false`, `WaitMsBeforeAsync: 10000`):
-  - `/tmp/gemini-gravity-$(id -u)/ggrav call <tool_name> '{"key":"value"}'` (or `--stdin << 'EOF'`; pass `"wait_seconds": 8` for `term_wait`).
-- `ggrav ui` opens the resident 24/7 local visual console (`127.0.0.1:19820`, persistent `0600` session token, zero web MCP exposure) hosted directly inside the `launchd` daemon; `ggrav logs -f` streams live calls in Terminal.
-
-## 8. Clean Handoff
-- Summarize modified files, test/command results, and available `snapshot_id` values concisely without dumping full file contents.
+## 6. Turn-Step Watermark, Doom-Loop Guard & Compaction Fallback
+- If a tool call fails twice with identical arguments, change strategy instead of repeating (a 3rd identical failing call triggers `doom_loop_guard`).
+- On `[gravity: step_watermark ...]`, finish the current atomic edit and save progress via `checkpoint_note` on `apply_patch` or `undo_patch`.
+- If custom MCP tools drop after context compaction, invoke the same daemon via `client:run_command` (`RequiresNetworkAccess: false`, `WaitMsBeforeAsync: 10000`):
+  - `/tmp/gemini-gravity-$(id -u)/ggrav call <tool_name> '{"key":"value"}'` (legacy aliases `fs_read`, `writer_patch`, `term_run`, etc. also remain supported).

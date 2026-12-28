@@ -126,50 +126,41 @@ func (p *Provider) Name() string { return "pty" }
 func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
-			Name:        "term_run",
-			Description: "Run a shell command in a persistent macOS PTY. Returns immediately when finished within sync_wait_sec (default 18s, max 20s); longer commands or background=true auto-promote to an async session with session_id and cursor. Boilerplate logs are smartly dehydrated on exit unless raw_output=true.",
+			Name:        "exec_command",
+			Description: "Run a shell command in a persistent macOS PTY protected by a kernel Seatbelt write-fence (writes locked to allowed_roots + /tmp). Returns immediately when finished within yield_time_ms / sync_wait_sec (default 18s, max 20s); longer commands or background=true promote to an async session_id for write_stdin polling.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"command":       map[string]any{"type": "string", "description": "Shell command to execute"},
-					"cwd":           map[string]any{"type": "string", "description": "Working directory inside allowed_roots"},
-					"background":    map[string]any{"type": "boolean", "description": "Start immediately in background (e.g. dev server)"},
+					"cmd":           map[string]any{"type": "string", "description": "Shell command to execute (alias: command)"},
+					"command":       map[string]any{"type": "string", "description": "Alias for cmd"},
+					"workdir":       map[string]any{"type": "string", "description": "Working directory inside allowed_roots (alias: cwd; defaults to primary workspace root)"},
+					"cwd":           map[string]any{"type": "string", "description": "Alias for workdir"},
+					"yield_time_ms": map[string]any{"type": "integer", "description": "Milliseconds to wait before yielding async session_id (default 18000, max 20000)"},
 					"sync_wait_sec": map[string]any{"type": "integer", "description": "Seconds to wait before promoting to async (default 18, max 20)"},
+					"background":    map[string]any{"type": "boolean", "description": "Start immediately in background (e.g. dev server)"},
 					"raw_output":    map[string]any{"type": "boolean", "description": "Disable smart boilerplate dehydration on exit (default false)"},
 				},
-				"required": []string{"command", "cwd"},
 			},
 		},
 		{
-			Name:        "term_wait",
-			Description: "Poll or wait (default 20s, max 21s) for incremental output or completion of an active PTY session without hitting Gemini's 25s timeout. Includes an active subprocess diagnostic hint on silent timeouts.",
+			Name:        "write_stdin",
+			Description: "Interact with or poll an active PTY session from exec_command: pass chars to send stdin input, pass empty chars (or omit chars) to poll/wait up to 20s for new output, or pass signal ('CTRL_C' or 'STOP') to interrupt or kill the process group.",
 			Lane:        protocol.LaneSlow,
-			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"session_id":   map[string]any{"type": "string", "description": "Session ID from term_run (omit to list active sessions)"},
-					"cursor":       map[string]any{"type": "integer", "description": "Byte cursor from previous call"},
-					"wait_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait for new output/exit (default 20, max 21)"},
-					"raw_output":   map[string]any{"type": "boolean", "description": "Disable smart boilerplate dehydration when session exits (default false)"},
-				},
-			},
-		},
-		{
-			Name:        "term_input",
-			Description: "Send interactive input, CTRL_C, or STOP (kills entire process group) to an active PTY session.",
-			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"session_id": map[string]any{"type": "string", "description": "Target session ID"},
-					"input":      map[string]any{"type": "string", "description": "Text to send to stdin (append newline if submitting)"},
-					"signal":     map[string]any{"type": "string", "description": "Optional control signal: CTRL_C or STOP"},
+					"session_id":    map[string]any{"type": "string", "description": "Target PTY session_id from exec_command (omit to list active sessions)"},
+					"chars":         map[string]any{"type": "string", "description": "Text to write to stdin (append newline to submit; omit or pass empty string to poll output)"},
+					"input":         map[string]any{"type": "string", "description": "Alias for chars"},
+					"cursor":        map[string]any{"type": "integer", "description": "Byte cursor from previous exec_command / write_stdin call"},
+					"yield_time_ms": map[string]any{"type": "integer", "description": "Max milliseconds to wait for output when polling (default 20000, max 21000)"},
+					"wait_seconds":  map[string]any{"type": "integer", "description": "Alias for yield_time_ms in seconds (default 20, max 21)"},
+					"signal":        map[string]any{"type": "string", "description": "Optional control signal: CTRL_C or STOP (terminates process group)"},
+					"raw_output":    map[string]any{"type": "boolean", "description": "Disable smart boilerplate dehydration on exit (default false)"},
 				},
-				"required": []string{"session_id"},
 			},
 		},
 	}
@@ -177,8 +168,10 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 
 func (p *Provider) Call(ctx context.Context, toolName string, args map[string]any) (*protocol.ToolResult, error) {
 	switch toolName {
-	case "term_run":
+	case "exec_command", "term_run":
 		return p.handleRun(ctx, args)
+	case "write_stdin":
+		return p.handleWriteStdin(ctx, args)
 	case "term_wait":
 		return p.handleWait(ctx, args)
 	case "term_input":
@@ -354,10 +347,21 @@ func (p *Provider) PruneOrphanLogs(maxAge time.Duration, maxFiles int) int {
 }
 
 func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
-	command, _ := args["command"].(string)
-	cwdRaw, _ := args["cwd"].(string)
+	command, _ := args["cmd"].(string)
 	if strings.TrimSpace(command) == "" {
-		return protocol.ErrorResult("command is required"), nil
+		command, _ = args["command"].(string)
+	}
+	cwdRaw, _ := args["workdir"].(string)
+	if strings.TrimSpace(cwdRaw) == "" {
+		cwdRaw, _ = args["cwd"].(string)
+	}
+	if strings.TrimSpace(cwdRaw) == "" {
+		if roots := p.guard.Config().AllowedRoots; len(roots) > 0 {
+			cwdRaw = roots[0]
+		}
+	}
+	if strings.TrimSpace(command) == "" {
+		return protocol.ErrorResult("cmd (or command) is required"), nil
 	}
 	if err := p.guard.CheckCommand(command); err != nil {
 		return protocol.ErrorResult(err.Error()), nil
@@ -370,15 +374,21 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 	background, _ := args["background"].(bool)
 	rawOutput, _ := args["raw_output"].(bool)
 	cfg := p.guard.Config()
-	waitSec := cfg.SyncExecMS / 1000
-	if waitSec <= 0 {
-		waitSec = 18
+	waitDur := time.Duration(cfg.SyncExecMS) * time.Millisecond
+	if waitDur <= 0 {
+		waitDur = 18 * time.Second
 	}
-	if v, ok := args["sync_wait_sec"].(float64); ok && int(v) > 0 {
-		waitSec = int(v)
+	if v, ok := args["sync_wait_sec"].(float64); ok && v > 0 {
+		waitDur = time.Duration(v * float64(time.Second))
 	}
-	if waitSec > 20 {
-		waitSec = 20
+	if yms, ok := args["yield_time_ms"].(float64); ok && yms > 0 {
+		if yms < 200 {
+			yms = 200
+		}
+		waitDur = time.Duration(yms) * time.Millisecond
+	}
+	if waitDur > 20*time.Second {
+		waitDur = 20 * time.Second
 	}
 
 	sess, err := p.startSession(command, cwd)
@@ -402,7 +412,7 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 		), nil
 	}
 
-	timer := time.NewTimer(time.Duration(waitSec) * time.Second)
+	timer := time.NewTimer(waitDur)
 	defer timer.Stop()
 
 	select {
@@ -430,7 +440,10 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 	}
 	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, cursor)
 	if status == "running" {
-		header += "(promoted to async background PTY — call term_wait with session_id and cursor to continue)\n"
+		header += "(promoted to async background PTY — call write_stdin with session_id and cursor to poll output)\n"
+	}
+	if exitCode != 0 && strings.Contains(cleaned, "Operation not permitted") {
+		header += "[gravity seatbelt: macOS kernel sandbox blocked a write outside allowed_roots — enable the target folder in 'ggrav ui' or via 'ggrav allow <dir>']\n"
 	}
 	return protocol.TextResult(header+cleaned, meta), nil
 }
@@ -455,6 +468,8 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 	waitSec := 20
 	if v, ok := args["wait_seconds"].(float64); ok && int(v) >= 0 {
 		waitSec = int(v)
+	} else if yms, ok := args["yield_time_ms"].(float64); ok && yms >= 0 {
+		waitSec = int((yms + 999) / 1000)
 	}
 	if waitSec > 21 {
 		waitSec = 21
@@ -500,6 +515,74 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 		}
 	}
 	return protocol.TextResult(header+cleaned, meta), nil
+}
+
+func (p *Provider) handleWriteStdin(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
+	sid, _ := args["session_id"].(string)
+	if strings.TrimSpace(sid) == "" {
+		return p.listSessionsResult(), nil
+	}
+	sig, _ := args["signal"].(string)
+	chars, hasChars := args["chars"].(string)
+	if !hasChars || chars == "" {
+		if inp, ok := args["input"].(string); ok {
+			chars = inp
+		}
+	}
+	if strings.TrimSpace(sig) != "" {
+		return p.handleInput(args)
+	}
+	if chars == "" {
+		return p.handleWait(ctx, args)
+	}
+	p.mu.RLock()
+	sess, ok := p.sessions[sid]
+	p.mu.RUnlock()
+	if !ok {
+		return protocol.ErrorResult(fmt.Sprintf("session not found: %s", sid)), nil
+	}
+	_, beforeCursor := sess.ring.ReadFrom(1 << 60)
+	if cVal, ok := args["cursor"].(float64); ok && cVal >= 0 {
+		beforeCursor = int64(cVal)
+	}
+	if _, err := sess.master.Write([]byte(chars)); err != nil {
+		return protocol.ErrorResult(fmt.Sprintf("write to PTY failed: %v", err)), nil
+	}
+	waitMS := 300
+	if yms, ok := args["yield_time_ms"].(float64); ok && yms >= 0 {
+		waitMS = int(yms)
+		if waitMS > 20000 {
+			waitMS = 20000
+		}
+	} else if ws, ok := args["wait_seconds"].(float64); ok && ws > 0 {
+		waitMS = int(ws * 1000)
+		if waitMS > 20000 {
+			waitMS = 20000
+		}
+	}
+	if waitMS > 0 {
+		timer := time.NewTimer(time.Duration(waitMS) * time.Millisecond)
+		select {
+		case <-sess.doneCh:
+			time.Sleep(40 * time.Millisecond)
+		case <-sess.ring.WaitChan():
+			time.Sleep(60 * time.Millisecond)
+		case <-timer.C:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+	}
+	chunk, nextCursor := sess.ring.ReadFrom(beforeCursor)
+	cleaned := cleanTerminalOutput(string(chunk))
+	status, exitCode := sess.state()
+	header := fmt.Sprintf("session_id: %s | sent_bytes: %d | status: %s | exit_code: %d | cursor: %d\n", sess.ID, len(chars), status, exitCode, nextCursor)
+	return protocol.TextResult(header+cleaned, map[string]any{
+		"session_id": sess.ID,
+		"sent_bytes": len(chars),
+		"status":     status,
+		"exit_code":  exitCode,
+		"cursor":     nextCursor,
+	}), nil
 }
 
 func (p *Provider) handleInput(args map[string]any) (*protocol.ToolResult, error) {
@@ -567,16 +650,21 @@ func (p *Provider) startSession(command, cwd string) (*Session, error) {
 	if shell == "" {
 		shell = "/bin/zsh"
 	}
-	cmd := exec.Command(shell, "-lc", command)
+	cmd, sandboxed := buildSandboxedShellCommand(shell, command, p.guard.Config().AllowedRoots)
 	cmd.Dir = cwd
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
-	_, env := config.BuildAugmentedEnv(map[string]string{
-		"TERM":      "xterm-256color",
-		"PAGER":     "cat",
-		"GIT_PAGER": "cat",
-	})
+	extraEnv := map[string]string{
+		"TERM":                   "xterm-256color",
+		"PAGER":                  "cat",
+		"GIT_PAGER":              "cat",
+		"SHELL_SESSIONS_DISABLE": "1",
+	}
+	if sandboxed {
+		extraEnv["TMPDIR"] = "/tmp"
+	}
+	_, env := config.BuildAugmentedEnv(extraEnv)
 	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setsid:  true,

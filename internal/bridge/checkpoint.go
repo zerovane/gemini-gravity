@@ -146,7 +146,7 @@ func (t *StepTracker) FinishStep(turnNum, stepNum, warnThreshold, stepsSaved int
 	if warnThreshold > 0 && stepNum >= warnThreshold && !t.pendingTurnReset {
 		warned = true
 		appendWarn = fmt.Sprintf(
-			"\n\n[gravity: step_watermark turn_step=%d/%d — approaching Gemini single-turn tool limit (~25-30). Finish current atomic edit, persist progress via writer_patch or writer_revert checkpoint_note=\"...\", and ask user to tap Continue to reset turn budget.]",
+			"\n\n[gravity: step_watermark turn_step=%d/%d — approaching Gemini single-turn tool limit (~25-30). Finish current atomic edit, persist progress via apply_patch or undo_patch checkpoint_note=\"...\", and ask user to tap Continue to reset turn budget.]",
 			stepNum, warnThreshold,
 		)
 	}

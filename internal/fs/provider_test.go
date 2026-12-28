@@ -97,7 +97,7 @@ func TestReadBinaryAndDirectoryGuards(t *testing.T) {
 
 	// Directory guard
 	dirRes, err := prov.Call(ctx, "fs_read", map[string]any{"path": root})
-	if err != nil || !dirRes.IsError || !strings.Contains(dirRes.Content[0].Text, "use fs_tree") {
+	if err != nil || !dirRes.IsError || !strings.Contains(dirRes.Content[0].Text, "use list_dir") {
 		t.Fatalf("expected directory guard error, got: %v %+v", err, dirRes)
 	}
 
