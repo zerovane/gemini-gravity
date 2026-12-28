@@ -125,12 +125,26 @@ func (g *Guard) CheckCommand(cmd string) error {
 	return nil
 }
 
+// AuditLogFile returns the configured JSONL audit log file path.
+func (g *Guard) AuditLogFile() string {
+	return g.auditFile
+}
+
 // Audit writes a sanitized JSONL entry to the audit log with size-capped single-backup rotation.
 func (g *Guard) Audit(tool string, args map[string]any, status string, latencyMS int64, errMsg string) {
-	g.auditWithLimit(tool, args, status, latencyMS, errMsg, defaultMaxAuditLogBytes)
+	g.auditWithLimitAndSteps(tool, args, status, latencyMS, errMsg, 0, defaultMaxAuditLogBytes)
+}
+
+// AuditWithSteps writes a sanitized JSONL entry including optional batch steps_saved telemetry.
+func (g *Guard) AuditWithSteps(tool string, args map[string]any, status string, latencyMS int64, errMsg string, stepsSaved int) {
+	g.auditWithLimitAndSteps(tool, args, status, latencyMS, errMsg, stepsSaved, defaultMaxAuditLogBytes)
 }
 
 func (g *Guard) auditWithLimit(tool string, args map[string]any, status string, latencyMS int64, errMsg string, maxBytes int64) {
+	g.auditWithLimitAndSteps(tool, args, status, latencyMS, errMsg, 0, maxBytes)
+}
+
+func (g *Guard) auditWithLimitAndSteps(tool string, args map[string]any, status string, latencyMS int64, errMsg string, stepsSaved int, maxBytes int64) {
 	if g.auditFile == "" {
 		return
 	}
@@ -141,6 +155,9 @@ func (g *Guard) auditWithLimit(tool string, args map[string]any, status string, 
 		"args":       SanitizeText(string(rawArgs)),
 		"status":     status,
 		"latency_ms": latencyMS,
+	}
+	if stepsSaved > 0 {
+		entry["steps_saved"] = stepsSaved
 	}
 	if errMsg != "" {
 		entry["error"] = SanitizeText(errMsg)

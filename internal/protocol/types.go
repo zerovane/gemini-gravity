@@ -3,7 +3,7 @@ package protocol
 import "context"
 
 // Version is the canonical release version of gemini-gravity (overrideable via -ldflags -X).
-var Version = "0.2.0"
+var Version = "0.3.0"
 
 // Lane separates low-latency read/control operations from potentially slow I/O or waits.
 type Lane string
@@ -73,6 +73,23 @@ type RPCRequest struct {
 	ID     string         `json:"id"`
 	Method string         `json:"method"`
 	Params map[string]any `json:"params,omitempty"`
+}
+
+// TaskCheckpoint persists compaction-proof multi-turn task progress in the local daemon.
+type TaskCheckpoint struct {
+	Note        string   `json:"note"`
+	UpdatedAt   string   `json:"updated_at"`
+	TurnNumber  int      `json:"turn_number"`
+	RecentFiles []string `json:"recent_files,omitempty"`
+	LastSnapID  string   `json:"last_snapshot_id,omitempty"`
+}
+
+// CheckpointStore coordinates local task checkpoints and turn-handoff boundaries.
+type CheckpointStore interface {
+	RecordPatch(files []string, snapID string)
+	SaveCheckpoint(note string) (*TaskCheckpoint, error)
+	GetCheckpoint() *TaskCheckpoint
+	ClearCheckpoint() error
 }
 
 // RPCResponse is the internal Unix Socket multiplexing response frame.

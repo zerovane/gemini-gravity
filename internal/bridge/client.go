@@ -4,10 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"gemini-gravity/internal/config"
@@ -17,8 +23,9 @@ import (
 // Client maintains a persistent multiplexed Unix Socket connection to host-bridge,
 // falling back transparently to the UID-scoped /tmp FIFO channel inside restricted sandboxes.
 type Client struct {
-	sockPath    string
-	fallbackDir string
+	sockPath      string
+	fallbackDir   string
+	socketBlocked atomic.Bool
 
 	connMu  sync.Mutex
 	conn    net.Conn
@@ -55,7 +62,51 @@ func NewClientWithConn(conn net.Conn) *Client {
 	return c
 }
 
+func isSocketPermissionErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)
+}
+
+func isTransientFIFOErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ENXIO) || errors.Is(err, os.ErrNotExist) || errors.Is(err, io.EOF) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "host_bridge_not_running") || strings.Contains(msg, "wait response fifo: EOF")
+}
+
+func callViaFIFOWithRetry(ctx context.Context, fallbackDir string, req protocol.RPCRequest) (protocol.RPCResponse, error) {
+	backoffs := []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond, 400 * time.Millisecond, 450 * time.Millisecond}
+	var lastErr error
+	for attempt := 0; attempt <= len(backoffs); attempt++ {
+		resp, err := callViaFIFO(ctx, fallbackDir, req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if !isTransientFIFOErr(err) || attempt == len(backoffs) || ctx.Err() != nil {
+			break
+		}
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return protocol.RPCResponse{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return protocol.RPCResponse{}, lastErr
+}
+
 func (c *Client) ensureConn() error {
+	if c.fallbackDir != "" && c.socketBlocked.Load() {
+		return fmt.Errorf("unix socket blocked by sandbox (%s): %w", c.sockPath, syscall.EPERM)
+	}
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 	if c.conn != nil {
@@ -63,6 +114,9 @@ func (c *Client) ensureConn() error {
 	}
 	conn, err := net.DialTimeout("unix", c.sockPath, 2*time.Second)
 	if err != nil {
+		if c.fallbackDir != "" && isSocketPermissionErr(err) {
+			c.socketBlocked.Store(true)
+		}
 		return fmt.Errorf("host_bridge_not_running (%s): %w", c.sockPath, err)
 	}
 	c.conn = conn
@@ -138,7 +192,7 @@ func (c *Client) Call(ctx context.Context, method string, params map[string]any)
 	if err := c.ensureConn(); err != nil {
 		if c.fallbackDir != "" {
 			id := fmt.Sprintf("r_%d", c.seq.Add(1))
-			resp, fifoErr := callViaFIFO(ctx, c.fallbackDir, protocol.RPCRequest{
+			resp, fifoErr := callViaFIFOWithRetry(ctx, c.fallbackDir, protocol.RPCRequest{
 				ID:     id,
 				Method: method,
 				Params: params,
@@ -150,6 +204,11 @@ func (c *Client) Call(ctx context.Context, method string, params map[string]any)
 				raw, _ := json.Marshal(resp.Result)
 				return raw, nil
 			}
+			_, wakeStatErr := os.Lstat(filepath.Join(c.fallbackDir, "wake.fifo"))
+			if c.socketBlocked.Load() || isSocketPermissionErr(err) || wakeStatErr == nil {
+				return nil, fifoErr
+			}
+			return nil, fmt.Errorf("%w (fifo fallback: %v)", err, fifoErr)
 		}
 		return nil, err
 	}
@@ -207,8 +266,11 @@ func (c *Client) CallTool(ctx context.Context, name string, args map[string]any)
 		"name":      name,
 		"arguments": args,
 	}
+	if IsInternalUIContext(ctx) {
+		params["internal_ui"] = true
+	}
 	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl).Milliseconds(); rem > 20500 {
+		if rem := time.Until(dl).Milliseconds(); rem > 23500 {
 			params["timeout_ms"] = rem
 		}
 	}

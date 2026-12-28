@@ -90,16 +90,25 @@ func (s *StdioServer) Serve(ctx context.Context) error {
 }
 
 func (s *StdioServer) handleRequest(ctx context.Context, req rpcIncoming) {
+	if out, ok := evalRPCRequest(ctx, s.backend, req, "2024-11-05"); ok {
+		s.write(out)
+	}
+}
+
+func evalRPCRequest(ctx context.Context, backend Backend, req rpcIncoming, defaultProtoVer string) (rpcOutgoing, bool) {
+	if len(req.ID) == 0 || string(req.ID) == "null" {
+		return rpcOutgoing{}, false
+	}
 	switch req.Method {
 	case "initialize":
-		protoVer := "2024-11-05"
+		protoVer := defaultProtoVer
 		var p struct {
 			ProtocolVersion string `json:"protocolVersion"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err == nil && p.ProtocolVersion != "" {
 			protoVer = p.ProtocolVersion
 		}
-		s.write(rpcOutgoing{
+		return rpcOutgoing{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result: map[string]any{
@@ -112,52 +121,50 @@ func (s *StdioServer) handleRequest(ctx context.Context, req rpcIncoming) {
 					"version": protocol.Version,
 				},
 			},
-		})
+		}, true
 	case "ping":
-		s.write(rpcOutgoing{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}})
+		return rpcOutgoing{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}, true
 	case "tools/list":
-		tools, err := s.backend.ListTools(ctx)
+		tools, err := backend.ListTools(ctx)
 		if err != nil {
-			s.write(rpcOutgoing{
+			return rpcOutgoing{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcErr{Code: -32000, Message: err.Error()},
-			})
-			return
+			}, true
 		}
-		s.write(rpcOutgoing{
+		return rpcOutgoing{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  map[string]any{"tools": tools},
-		})
+		}, true
 	case "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
-			s.write(rpcOutgoing{
+			return rpcOutgoing{
 				JSONRPC: "2.0",
 				ID:      req.ID,
 				Error:   &rpcErr{Code: -32602, Message: fmt.Sprintf("invalid params: %v", err)},
-			})
-			return
+			}, true
 		}
-		res, err := s.backend.CallTool(ctx, p.Name, p.Arguments)
+		res, err := backend.CallTool(ctx, p.Name, p.Arguments)
 		if err != nil {
 			res = protocol.ErrorResult(err.Error())
 		}
-		s.write(rpcOutgoing{
+		return rpcOutgoing{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Result:  res,
-		})
+		}, true
 	default:
-		s.write(rpcOutgoing{
+		return rpcOutgoing{
 			JSONRPC: "2.0",
 			ID:      req.ID,
 			Error:   &rpcErr{Code: -32601, Message: fmt.Sprintf("method not found: %s", req.Method)},
-		})
+		}, true
 	}
 }
 

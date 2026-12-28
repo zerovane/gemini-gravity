@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Profile allows future multi-workspace isolation with dedicated roots and MCP allowlists.
 type Profile struct {
@@ -34,6 +34,10 @@ type Config struct {
 	SlowTimeoutMS       int                `json:"slow_timeout_ms"`
 	SyncExecMS          int                `json:"sync_exec_ms"`
 	DefaultMCPIdleSec   int                `json:"default_mcp_idle_sec"`
+	UIEnabled           bool               `json:"ui_enabled"`
+	UIPort              int                `json:"ui_port"`
+	StepWarnThreshold   int                `json:"step_warn_threshold"`
+	TurnGapSec          int                `json:"turn_gap_sec"`
 }
 
 // MCPServerConfig follows the standard mcp.json / ~/.claude.json format for local stdio and remote Streamable HTTP / SSE servers.
@@ -143,18 +147,20 @@ type MCPConfig struct {
 
 // Paths holds resolved runtime directories and files.
 type Paths struct {
-	HomeDir       string
-	ConfigFile    string
-	MCPConfigFile string
-	RunDir        string
-	SocketPath    string
-	FallbackDir   string
-	SnapshotsDir  string
-	LogsDir       string
-	AuditLogFile  string
-	PTYLogsDir    string
-	CacheDir      string
-	MCPCacheFile  string
+	HomeDir        string
+	ConfigFile     string
+	MCPConfigFile  string
+	RunDir         string
+	SocketPath     string
+	FallbackDir    string
+	SnapshotsDir   string
+	LogsDir        string
+	AuditLogFile   string
+	PTYLogsDir     string
+	CacheDir       string
+	MCPCacheFile   string
+	UITokenFile    string
+	CheckpointFile string
 }
 
 // IsSandboxedHome reports whether dir is an isolated client command sandbox home
@@ -191,18 +197,20 @@ func ResolvePaths() Paths {
 		fallback = filepath.Join("/tmp", fmt.Sprintf("gemini-gravity-%d", os.Getuid()))
 	}
 	return Paths{
-		HomeDir:       base,
-		ConfigFile:    filepath.Join(base, "config.json"),
-		MCPConfigFile: filepath.Join(base, "mcp.json"),
-		RunDir:        filepath.Join(base, "run"),
-		SocketPath:    filepath.Join(base, "run", "bridge.sock"),
-		FallbackDir:   fallback,
-		SnapshotsDir:  filepath.Join(base, "snapshots"),
-		LogsDir:       filepath.Join(base, "logs"),
-		AuditLogFile:  filepath.Join(base, "logs", "audit.jsonl"),
-		PTYLogsDir:    filepath.Join(base, "logs", "pty"),
-		CacheDir:      filepath.Join(base, "cache"),
-		MCPCacheFile:  filepath.Join(base, "cache", "mcp_tools.json"),
+		HomeDir:        base,
+		ConfigFile:     filepath.Join(base, "config.json"),
+		MCPConfigFile:  filepath.Join(base, "mcp.json"),
+		RunDir:         filepath.Join(base, "run"),
+		SocketPath:     filepath.Join(base, "run", "bridge.sock"),
+		FallbackDir:    fallback,
+		SnapshotsDir:   filepath.Join(base, "snapshots"),
+		LogsDir:        filepath.Join(base, "logs"),
+		AuditLogFile:   filepath.Join(base, "logs", "audit.jsonl"),
+		PTYLogsDir:     filepath.Join(base, "logs", "pty"),
+		CacheDir:       filepath.Join(base, "cache"),
+		MCPCacheFile:   filepath.Join(base, "cache", "mcp_tools.json"),
+		UITokenFile:    filepath.Join(base, "run", "ui.token"),
+		CheckpointFile: filepath.Join(base, "run", "checkpoint.json"),
 	}
 }
 
@@ -252,9 +260,13 @@ func DefaultConfig() *Config {
 		SnapshotMaxCount:  200,
 		SnapshotMaxBytes:  100 * 1024 * 1024,
 		FastTimeoutMS:     5000,
-		SlowTimeoutMS:     18000,
-		SyncExecMS:        10000,
+		SlowTimeoutMS:     23000,
+		SyncExecMS:        18000,
 		DefaultMCPIdleSec: 600,
+		UIEnabled:         true,
+		UIPort:            19820,
+		StepWarnThreshold: 18,
+		TurnGapSec:        45,
 	}
 }
 
@@ -269,6 +281,15 @@ func ExpandHome(p string) string {
 }
 
 func normalizeConfigDefaults(cfg *Config) *Config {
+	if cfg.SchemaVersion < 2 {
+		if cfg.SlowTimeoutMS == 18000 {
+			cfg.SlowTimeoutMS = 23000
+		}
+		if cfg.SyncExecMS == 10000 {
+			cfg.SyncExecMS = 18000
+		}
+		cfg.SchemaVersion = SchemaVersion
+	}
 	if cfg.MaxPayloadBytes <= 0 {
 		cfg.MaxPayloadBytes = 16384
 	}
@@ -279,13 +300,22 @@ func normalizeConfigDefaults(cfg *Config) *Config {
 		cfg.FastTimeoutMS = 5000
 	}
 	if cfg.SlowTimeoutMS <= 0 {
-		cfg.SlowTimeoutMS = 18000
+		cfg.SlowTimeoutMS = 23000
 	}
 	if cfg.SyncExecMS <= 0 {
-		cfg.SyncExecMS = 10000
+		cfg.SyncExecMS = 18000
 	}
 	if cfg.DefaultMCPIdleSec <= 0 {
 		cfg.DefaultMCPIdleSec = 600
+	}
+	if cfg.UIPort <= 0 {
+		cfg.UIPort = 19820
+	}
+	if cfg.StepWarnThreshold <= 0 {
+		cfg.StepWarnThreshold = 18
+	}
+	if cfg.TurnGapSec <= 0 {
+		cfg.TurnGapSec = 45
 	}
 	return cfg
 }
@@ -338,7 +368,12 @@ func LoadOrInitConfig(paths Paths) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
-	return normalizeConfigDefaults(cfg), nil
+	wasOlderSchema := cfg.SchemaVersion < SchemaVersion
+	cfg = normalizeConfigDefaults(cfg)
+	if wasOlderSchema {
+		_ = SaveConfig(paths.ConfigFile, cfg)
+	}
+	return cfg, nil
 }
 
 func SaveConfig(path string, cfg *Config) error {

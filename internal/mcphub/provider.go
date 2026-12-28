@@ -477,16 +477,17 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
 			Name:        "hub_list",
-			Description: "List configured downstream local and remote HTTP/SSE MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering.",
+			Description: "List configured downstream local and remote HTTP/SSE MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering, and auto-inlines inputSchema when <=5 tools match.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"server":  map[string]any{"type": "string", "description": "Optional server name to inspect all tools of one server"},
-					"query":   map[string]any{"type": "string", "description": "Optional keyword to search tool names and descriptions across all servers"},
-					"detail":  map[string]any{"type": "boolean", "description": "List full descriptions for all tools even when >40 tools are cached"},
-					"refresh": map[string]any{"type": "boolean", "description": "Probe server(s) live to refresh cached tools"},
+					"server":         map[string]any{"type": "string", "description": "Optional server name to inspect all tools of one server"},
+					"query":          map[string]any{"type": "string", "description": "Optional keyword to search tool names and descriptions across all servers"},
+					"detail":         map[string]any{"type": "boolean", "description": "List full descriptions for all tools even when >40 tools are cached"},
+					"include_schema": map[string]any{"type": "boolean", "description": "Inline compact inputSchema JSON for matched tools (auto-enabled when query/server matches <=5 tools)"},
+					"refresh":        map[string]any{"type": "boolean", "description": "Probe server(s) live to refresh cached tools"},
 				},
 			},
 		},
@@ -539,6 +540,7 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 	query := strings.TrimSpace(strVal(args, "query"))
 	qLower := strings.ToLower(query)
 	detail, _ := args["detail"].(bool)
+	includeSchema, _ := args["include_schema"].(bool)
 	refresh, _ := args["refresh"].(bool)
 
 	p.mu.Lock()
@@ -601,6 +603,7 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 		totalTools += len(r.tools)
 	}
 	compactMode := filterServer == "" && qLower == "" && !detail && totalTools > 40
+	inlineSchemas := !compactMode && totalTools > 0 && ((includeSchema && totalTools <= 15) || ((qLower != "" || filterServer != "") && totalTools <= 5))
 
 	var sb strings.Builder
 	shown := 0
@@ -644,6 +647,11 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 				desc = desc[:100] + "..."
 			}
 			sb.WriteString(fmt.Sprintf("  - %s.%s: %s\n", r.name, t.Name, desc))
+			if inlineSchemas && len(t.InputSchema) > 0 {
+				if sch := formatCompactSchema(t.InputSchema, 560); sch != "" {
+					sb.WriteString(fmt.Sprintf("    inputSchema: %s\n", sch))
+				}
+			}
 		}
 	}
 
@@ -653,7 +661,14 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 	if compactMode {
 		sb.WriteString(fmt.Sprintf("\nTotal: %d servers, %d cached tools. Pass server=\"<name>\" or query=\"<keyword>\" to inspect specific tools.\n", len(names), totalTools))
 	}
-	return protocol.TextResult(sb.String(), map[string]any{"servers": len(names), "tools": totalTools, "compact": compactMode}), nil
+	meta := map[string]any{"servers": len(names), "tools": totalTools, "compact": compactMode}
+	if inlineSchemas {
+		meta["schemas_inlined"] = true
+		if qLower != "" {
+			meta["steps_saved"] = 1
+		}
+	}
+	return protocol.TextResult(sb.String(), meta), nil
 }
 
 func strVal(args map[string]any, key string) string {
@@ -688,6 +703,66 @@ func (p *Provider) handleSchema(ctx context.Context, args map[string]any) (*prot
 	return protocol.ErrorResult(fmt.Sprintf("tool %q not found on server %q", toolName, serverName)), nil
 }
 
+func formatCompactSchema(schema map[string]any, maxChars int) string {
+	if len(schema) == 0 {
+		return ""
+	}
+	compact := make(map[string]any, 3)
+	if req, ok := schema["required"]; ok {
+		compact["required"] = req
+	}
+	if props, ok := schema["properties"].(map[string]any); ok {
+		slimProps := make(map[string]any, len(props))
+		for k, v := range props {
+			if pm, ok := v.(map[string]any); ok {
+				entry := make(map[string]any, 3)
+				if t, hasT := pm["type"]; hasT {
+					entry["type"] = t
+				}
+				if en, hasE := pm["enum"]; hasE {
+					entry["enum"] = en
+				}
+				if d, okD := pm["description"].(string); okD && d != "" {
+					d = strings.ReplaceAll(strings.TrimSpace(d), "\n", " ")
+					if len(d) > 72 {
+						d = d[:72] + "..."
+					}
+					entry["description"] = d
+				}
+				slimProps[k] = entry
+			} else {
+				slimProps[k] = v
+			}
+		}
+		compact["properties"] = slimProps
+	} else {
+		compact = schema
+	}
+	b, err := json.Marshal(compact)
+	if err != nil {
+		return ""
+	}
+	s := string(b)
+	if maxChars > 0 && len(s) > maxChars {
+		s = s[:maxChars] + "..."
+	}
+	return s
+}
+
+func (p *Provider) cachedToolSchemaHint(serverName, toolName string) string {
+	p.mu.Lock()
+	cached := p.cache[serverName]
+	p.mu.Unlock()
+	for _, t := range cached {
+		if t.Name == toolName && len(t.InputSchema) > 0 {
+			if sch := formatCompactSchema(t.InputSchema, 800); sch != "" {
+				return fmt.Sprintf("\n[cached inputSchema for %s.%s]: %s", serverName, toolName, sch)
+			}
+		}
+	}
+	return ""
+}
+
 func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
 	target, _ := args["target"].(string)
 	serverName, toolName, err := splitTarget(target)
@@ -696,7 +771,7 @@ func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protoc
 	}
 	callArgs, err := parseFlexibleArgsObject(args)
 	if err != nil {
-		return protocol.ErrorResult(err.Error()), nil
+		return protocol.ErrorResult(err.Error() + p.cachedToolSchemaHint(serverName, toolName)), nil
 	}
 
 	client, cfg, err := p.ensureClient(serverName)
@@ -708,7 +783,12 @@ func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protoc
 	}
 	res, err := client.CallTool(ctx, toolName, callArgs)
 	if err != nil {
-		return protocol.ErrorResult(fmt.Sprintf("downstream call %s failed: %v", target, err)), nil
+		return protocol.ErrorResult(fmt.Sprintf("downstream call %s failed: %v%s", target, err, p.cachedToolSchemaHint(serverName, toolName))), nil
+	}
+	if res != nil && res.IsError && len(res.Content) > 0 && res.Content[0].Type == "text" {
+		if hint := p.cachedToolSchemaHint(serverName, toolName); hint != "" && !strings.Contains(res.Content[0].Text, "[cached inputSchema") {
+			res.Content[0].Text += hint
+		}
 	}
 	return res, nil
 }

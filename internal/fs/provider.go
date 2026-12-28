@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -45,18 +46,29 @@ type treeCacheEntry struct {
 	expiresAt time.Time
 }
 
-type snapshotMeta struct {
-	ID         string `json:"id"`
+const maxBatchFiles = 20
+
+type batchSnapshotItem struct {
 	TargetPath string `json:"target_path"`
 	Existed    bool   `json:"existed"`
-	CreatedAt  string `json:"created_at"`
 	SizeBytes  int64  `json:"size_bytes"`
+	BakFile    string `json:"bak_file,omitempty"`
+}
+
+type snapshotMeta struct {
+	ID         string              `json:"id"`
+	TargetPath string              `json:"target_path"`
+	Existed    bool                `json:"existed"`
+	CreatedAt  string              `json:"created_at"`
+	SizeBytes  int64               `json:"size_bytes"`
+	Batch      []batchSnapshotItem `json:"batch,omitempty"`
 }
 
 // Provider implements explorer, git diff, safe atomic writer, and snapshot revert tools.
 type Provider struct {
 	guard        *policy.Guard
 	snapshotsDir string
+	checkpoints  protocol.CheckpointStore
 
 	fileLocks [64]sync.Mutex
 	pruneMu   sync.Mutex
@@ -70,6 +82,10 @@ func NewProvider(guard *policy.Guard, snapshotsDir string) *Provider {
 		snapshotsDir: snapshotsDir,
 		treeCache:    make(map[string]treeCacheEntry),
 	}
+}
+
+func (p *Provider) SetCheckpointStore(store protocol.CheckpointStore) {
+	p.checkpoints = store
 }
 
 func (p *Provider) Name() string { return "fs" }
@@ -93,7 +109,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "fs_search",
-			Description: "Search text or regex across files using ripgrep (or native fallback), returning file paths, line numbers, and snippets.",
+			Description: "Search text or regex across files using ripgrep (or native fallback), returning file paths, line numbers, snippets, and 12-char file_hash per matched file so writer_patch can edit without a separate fs_read step.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -112,17 +128,17 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "fs_read",
-			Description: "Read a file by 1-indexed line range. Returns numbered lines, total_lines, and file_hash required for safe patching.",
+			Description: "Read one file (via path) or multiple files/line-ranges in a single step (via paths_json). Returns numbered lines, total_lines, and 12-char file_hash required for safe patching.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":       map[string]any{"type": "string", "description": "File path to read"},
+					"path":       map[string]any{"type": "string", "description": "File path to read (omit when using paths_json)"},
 					"start_line": map[string]any{"type": "integer", "description": "1-indexed start line (default 1)"},
 					"end_line":   map[string]any{"type": "integer", "description": "1-indexed inclusive end line (default start_line + 199)"},
+					"paths_json": map[string]any{"type": "string", "description": "Optional JSON array of file paths [\"a.go\",\"b.go\"] or [{\"path\":\"a.go\",\"start_line\":1,\"end_line\":120}] objects to batch-read up to 20 files in 1 tool step"},
 				},
-				"required": []string{"path"},
 			},
 		},
 		{
@@ -143,34 +159,40 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "writer_patch",
-			Description: "Safely create a file or patch an existing file by exact search/replace (single block or multi-hunk edits_json) with file_hash verification, atomic write, and automatic snapshot for instant rollback.",
+			Description: "Safely create or patch one file (via path) or multiple files transactionally in 1 step (via files_json) with SHA-256 file_hash verification, optional inline verify_cmd execution (with rollback_on_fail), and compaction-proof checkpoint_note persistence.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":        map[string]any{"type": "string", "description": "Target file path"},
-					"file_hash":   map[string]any{"type": "string", "description": "12-char file_hash from fs_read (required when editing existing file)"},
-					"old_text":    map[string]any{"type": "string", "description": "Exact text block to replace (omit when create=true or using edits_json)"},
-					"new_text":    map[string]any{"type": "string", "description": "Replacement text (or full file content when create=true)"},
-					"edits_json":  map[string]any{"type": "string", "description": "Optional JSON array of [{\"old_text\":\"...\",\"new_text\":\"...\",\"replace_all\":false}] for atomic multi-hunk edits"},
-					"create":      map[string]any{"type": "boolean", "description": "Set true to create a new file"},
-					"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences of old_text instead of requiring unique match"},
+					"path":             map[string]any{"type": "string", "description": "Target file path (omit when using files_json)"},
+					"file_hash":        map[string]any{"type": "string", "description": "12-char file_hash from fs_read or fs_search (required when editing existing file)"},
+					"old_text":         map[string]any{"type": "string", "description": "Exact text block to replace (omit when create=true or using edits_json)"},
+					"new_text":         map[string]any{"type": "string", "description": "Replacement text (or full file content when create=true)"},
+					"edits_json":       map[string]any{"type": "string", "description": "Optional JSON array of [{\"old_text\":\"...\",\"new_text\":\"...\",\"replace_all\":false}] for atomic multi-hunk edits"},
+					"files_json":       map[string]any{"type": "string", "description": "Optional JSON array of [{\"path\":\"...\",\"file_hash\":\"...\",\"old_text\":\"...\",\"new_text\":\"...\",\"edits_json\":...,\"create\":false}] for all-or-nothing multi-file patching in 1 tool step"},
+					"create":           map[string]any{"type": "boolean", "description": "Set true to create a new file"},
+					"replace_all":      map[string]any{"type": "boolean", "description": "Replace all occurrences of old_text instead of requiring unique match"},
+					"verify_cmd":       map[string]any{"type": "string", "description": "Optional shell command (e.g. 'go test ./...') run immediately after commit in the same tool step"},
+					"verify_cwd":       map[string]any{"type": "string", "description": "Optional working directory inside allowed_roots for verify_cmd (defaults to patched file's parent directory)"},
+					"rollback_on_fail": map[string]any{"type": "boolean", "description": "Automatically revert this snapshot if verify_cmd exits non-zero (default false)"},
+					"checkpoint_note":  map[string]any{"type": "string", "description": "Optional compaction-proof task progress summary saved locally (and resets step counter on next user turn)"},
 				},
-				"required": []string{"path"},
 			},
 		},
 		{
 			Name:        "writer_revert",
-			Description: "Restore a file back to a previous snapshot created by writer_patch, or omit snapshot_id to list recent snapshots.",
+			Description: "Restore single-file or batch snapshots created by writer_patch, list recent snapshots & active task checkpoint (omit snapshot_id), or save/clear a compaction-proof task checkpoint.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"snapshot_id": map[string]any{"type": "string", "description": "Snapshot ID returned by writer_patch (omit to list recent snapshots)"},
-					"path":        map[string]any{"type": "string", "description": "Optional file or directory path filter when listing snapshots"},
-					"limit":       map[string]any{"type": "integer", "description": "Max snapshots to list when snapshot_id is omitted (default 15, max 50)"},
+					"snapshot_id":      map[string]any{"type": "string", "description": "Snapshot ID returned by writer_patch (omit to list recent snapshots or manage checkpoint)"},
+					"path":             map[string]any{"type": "string", "description": "Optional file or directory path filter when listing snapshots"},
+					"limit":            map[string]any{"type": "integer", "description": "Max snapshots to list when snapshot_id is omitted (default 15, max 50)"},
+					"checkpoint_note":  map[string]any{"type": "string", "description": "Save or update a compaction-proof task progress note in the local daemon (also signals end-of-turn step reset)"},
+					"clear_checkpoint": map[string]any{"type": "boolean", "description": "Clear the active task checkpoint when the multi-turn task is complete"},
 				},
 			},
 		},
@@ -188,7 +210,7 @@ func (p *Provider) Call(ctx context.Context, toolName string, args map[string]an
 	case "git_status_diff":
 		return p.handleGitDiff(ctx, args)
 	case "writer_patch":
-		return p.handlePatch(args)
+		return p.handlePatch(ctx, args)
 	case "writer_revert":
 		return p.handleRevert(args)
 	default:
@@ -373,18 +395,28 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 		scanner := bufio.NewScanner(stdoutPipe)
 		scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 		var collected []string
+		var matchedFiles []string
+		seenFiles := make(map[string]bool)
+		statCache := make(map[string]bool)
 		matchCount := 0
 		capped := false
 		trailingLeft := 0
 
 		for scanner.Scan() {
 			line := scanner.Text()
-			isMatch := line != "--" && isRGMatchLine(line, resolved)
+			filePath, isMatch := "", false
+			if line != "--" {
+				filePath, isMatch = parseRGMatchFile(line, resolved, statCache)
+			}
 			if matchCount < maxMatches {
 				collected = append(collected, line)
 				if isMatch {
 					matchCount++
 					trailingLeft = contextLines
+					if filePath != "" && !seenFiles[filePath] {
+						seenFiles[filePath] = true
+						matchedFiles = append(matchedFiles, filePath)
+					}
 				}
 				continue
 			}
@@ -414,12 +446,19 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 		if capped {
 			out += fmt.Sprintf("\n... [capped at %d matches]", maxMatches)
 		}
-		return protocol.TextResult(out, map[string]any{"matches": matchCount, "capped": capped, "engine": "rg"}), nil
+		outWithHashes, hashMap := appendSearchFileHashes(out, matchedFiles)
+		meta := map[string]any{"matches": matchCount, "capped": capped, "engine": "rg"}
+		if len(hashMap) > 0 {
+			meta["file_hashes"] = hashMap
+		}
+		return protocol.TextResult(outWithHashes, meta), nil
 	}
 
 	// Native fallback when rg is unavailable
 	lineMatcher := buildNativeLineMatcher(query, effectiveCaseSensitive, fixedStrings)
 	var outLines []string
+	var matchedFiles []string
+	seenFiles := make(map[string]bool)
 	matchCount := 0
 	capped := false
 
@@ -457,6 +496,10 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 				return fs.SkipAll
 			}
 			matchCount++
+			if !seenFiles[path] {
+				seenFiles[path] = true
+				matchedFiles = append(matchedFiles, path)
+			}
 			startIdx := idx - contextLines
 			if startIdx < 0 {
 				startIdx = 0
@@ -489,52 +532,120 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 	if capped {
 		out += fmt.Sprintf("\n... [capped at %d matches]", maxMatches)
 	}
-	return protocol.TextResult(out, map[string]any{"matches": matchCount, "capped": capped, "engine": "native"}), nil
+	outWithHashes, hashMap := appendSearchFileHashes(out, matchedFiles)
+	meta := map[string]any{"matches": matchCount, "capped": capped, "engine": "native"}
+	if len(hashMap) > 0 {
+		meta["file_hashes"] = hashMap
+	}
+	return protocol.TextResult(outWithHashes, meta), nil
 }
 
-func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error) {
-	rawPath := strArg(args, "path")
+type batchReadItem struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+}
+
+func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasDefaultEnd bool) ([]batchReadItem, bool, error) {
+	raw, has := args["paths_json"]
+	if !has {
+		raw, has = args["paths"]
+	}
+	if !has || raw == nil {
+		return nil, false, nil
+	}
+	var rawList []any
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return nil, false, nil
+		}
+		if err := json.Unmarshal([]byte(s), &rawList); err != nil {
+			return nil, true, fmt.Errorf("invalid paths_json: %v", err)
+		}
+	case []any:
+		rawList = v
+	default:
+		return nil, true, fmt.Errorf("invalid paths_json: expected JSON array string or array")
+	}
+	if len(rawList) == 0 {
+		return nil, true, fmt.Errorf("paths_json must contain at least one file")
+	}
+	if len(rawList) > maxBatchFiles {
+		return nil, true, fmt.Errorf("paths_json exceeds max batch size (%d files)", maxBatchFiles)
+	}
+	items := make([]batchReadItem, 0, len(rawList))
+	for idx, elem := range rawList {
+		switch ev := elem.(type) {
+		case string:
+			st := defaultStart
+			if st < 1 {
+				st = 1
+			}
+			en := st + 199
+			if hasDefaultEnd {
+				en = defaultEnd
+			}
+			items = append(items, batchReadItem{Path: ev, StartLine: st, EndLine: en})
+		case map[string]any:
+			p := strArg(ev, "path")
+			if strings.TrimSpace(p) == "" {
+				return nil, true, fmt.Errorf("paths_json[%d]: path is required", idx)
+			}
+			st := intArg(ev, "start_line", defaultStart)
+			if st < 1 {
+				st = 1
+			}
+			defEn := st + 199
+			if _, ok := ev["start_line"]; !ok && hasDefaultEnd {
+				defEn = defaultEnd
+			}
+			en := intArg(ev, "end_line", defEn)
+			items = append(items, batchReadItem{Path: p, StartLine: st, EndLine: en})
+		default:
+			return nil, true, fmt.Errorf("paths_json[%d]: expected string path or object", idx)
+		}
+	}
+	return items, true, nil
+}
+
+func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string, map[string]any, error) {
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
-		return protocol.ErrorResult(err.Error()), nil
+		return "", nil, err
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return protocol.ErrorResult(fmt.Sprintf("read failed: %v", err)), nil
+		return "", nil, fmt.Errorf("read failed: %v", err)
 	}
 	if info.IsDir() {
-		return protocol.ErrorResult(fmt.Sprintf("%s is a directory; use fs_tree instead", resolved)), nil
+		return "", nil, fmt.Errorf("%s is a directory; use fs_tree instead", resolved)
 	}
 	if info.Size() > maxReadableFileBytes {
-		return protocol.ErrorResult(fmt.Sprintf("file %s is too large (%d bytes, max 10 MiB); use fs_search or term_run to inspect slices", resolved, info.Size())), nil
+		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use fs_search or term_run to inspect slices", resolved, info.Size())
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
-		return protocol.ErrorResult(fmt.Sprintf("read failed: %v", err)), nil
+		return "", nil, fmt.Errorf("read failed: %v", err)
 	}
 	fileHash := shortHash(data)
 	if isBinarySample(data) {
-		return protocol.TextResult(
-			fmt.Sprintf("# %s (binary file, %d bytes, file_hash=%s)\nBinary content omitted; use term_run (e.g. file/xxd/sqlite3) if inspection is required.\n", resolved, len(data), fileHash),
-			map[string]any{"path": resolved, "file_hash": fileHash, "binary": true, "size_bytes": len(data)},
-		), nil
+		txt := fmt.Sprintf("# %s (binary file, %d bytes, file_hash=%s)\nBinary content omitted; use term_run (e.g. file/xxd/sqlite3) if inspection is required.\n", resolved, len(data), fileHash)
+		return txt, map[string]any{"path": resolved, "file_hash": fileHash, "binary": true, "size_bytes": len(data)}, nil
 	}
 	lines := strings.Split(string(data), "\n")
 	total := len(lines)
 
-	startLine := intArg(args, "start_line", 1)
 	if startLine < 1 {
 		startLine = 1
 	}
-	endLine := intArg(args, "end_line", startLine+199)
 	if endLine > total {
 		endLine = total
 	}
 	if startLine > total {
-		return protocol.TextResult(
-			fmt.Sprintf("File %s has %d lines (file_hash=%s); start_line %d is past EOF.", resolved, total, fileHash, startLine),
-			map[string]any{"file_hash": fileHash, "total_lines": total},
-		), nil
+		txt := fmt.Sprintf("File %s has %d lines (file_hash=%s); start_line %d is past EOF.", resolved, total, fileHash, startLine)
+		return txt, map[string]any{"file_hash": fileHash, "total_lines": total}, nil
 	}
 
 	var sb strings.Builder
@@ -542,13 +653,61 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 	for i := startLine; i <= endLine; i++ {
 		sb.WriteString(fmt.Sprintf("%d: %s\n", i, lines[i-1]))
 	}
-	return protocol.TextResult(sb.String(), map[string]any{
+	return sb.String(), map[string]any{
 		"path":        resolved,
 		"file_hash":   fileHash,
 		"total_lines": total,
 		"start_line":  startLine,
 		"end_line":    endLine,
-	}), nil
+	}, nil
+}
+
+func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error) {
+	defaultStart := intArg(args, "start_line", 1)
+	if defaultStart < 1 {
+		defaultStart = 1
+	}
+	_, hasDefaultEnd := args["end_line"]
+	defaultEnd := intArg(args, "end_line", defaultStart+199)
+
+	batchItems, hasBatch, batchErr := parseBatchReadItems(args, defaultStart, defaultEnd, hasDefaultEnd)
+	if batchErr != nil {
+		return protocol.ErrorResult(batchErr.Error()), nil
+	}
+	if hasBatch {
+		var sb strings.Builder
+		fileMetas := make([]map[string]any, 0, len(batchItems))
+		for idx, item := range batchItems {
+			if idx > 0 {
+				sb.WriteByte('\n')
+			}
+			txt, meta, err := p.readOneSlice(item.Path, item.StartLine, item.EndLine)
+			if err != nil {
+				return protocol.ErrorResult(fmt.Sprintf("paths_json[%d] (%s): %v", idx, item.Path, err)), nil
+			}
+			sb.WriteString(txt)
+			if !strings.HasSuffix(txt, "\n") {
+				sb.WriteByte('\n')
+			}
+			fileMetas = append(fileMetas, meta)
+		}
+		stepsSaved := len(batchItems) - 1
+		if stepsSaved < 0 {
+			stepsSaved = 0
+		}
+		return protocol.TextResult(sb.String(), map[string]any{
+			"batch_count": len(batchItems),
+			"steps_saved": stepsSaved,
+			"files":       fileMetas,
+		}), nil
+	}
+
+	rawPath := strArg(args, "path")
+	txt, meta, err := p.readOneSlice(rawPath, defaultStart, defaultEnd)
+	if err != nil {
+		return protocol.ErrorResult(err.Error()), nil
+	}
+	return protocol.TextResult(txt, meta), nil
 }
 
 func (p *Provider) handleGitDiff(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
@@ -636,12 +795,470 @@ type patchEdit struct {
 	ReplaceAll bool   `json:"replace_all"`
 }
 
-func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error) {
+type preparedFilePatch struct {
+	rawPath  string
+	resolved string
+	existed  bool
+	oldBytes []byte
+	updated  string
+	perm     os.FileMode
+}
+
+func parseBatchPatchSpecs(args map[string]any) ([]map[string]any, bool, error) {
+	raw, has := args["files_json"]
+	if !has {
+		raw, has = args["files"]
+	}
+	if !has || raw == nil {
+		return nil, false, nil
+	}
+	var specs []map[string]any
+	switch v := raw.(type) {
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return nil, false, nil
+		}
+		if err := json.Unmarshal([]byte(s), &specs); err != nil {
+			return nil, true, fmt.Errorf("invalid files_json: %v", err)
+		}
+	case []any:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, true, fmt.Errorf("invalid files_json array: %v", err)
+		}
+		if err := json.Unmarshal(b, &specs); err != nil {
+			return nil, true, fmt.Errorf("invalid files_json array items: %v", err)
+		}
+	default:
+		return nil, true, fmt.Errorf("invalid files_json: expected JSON array string or array")
+	}
+	if len(specs) == 0 {
+		return nil, true, fmt.Errorf("files_json must contain at least one file patch")
+	}
+	if len(specs) > maxBatchFiles {
+		return nil, true, fmt.Errorf("files_json exceeds max batch size (%d files)", maxBatchFiles)
+	}
+	return specs, true, nil
+}
+
+func computePatchedContent(resolved string, itemArgs map[string]any) (*preparedFilePatch, error) {
+	createMode := boolArg(itemArgs, "create", false)
+	replaceAll := boolArg(itemArgs, "replace_all", false)
+	expectedHash := strArg(itemArgs, "file_hash")
+	oldText := strArg(itemArgs, "old_text")
+	newText, hasNewText := itemArgs["new_text"].(string)
+	edits, hasEdits, editsErr := parsePatchEdits(itemArgs)
+	if editsErr != nil {
+		return nil, editsErr
+	}
+	if !hasEdits && !hasNewText {
+		return nil, fmt.Errorf("new_text (or edits_json) is required")
+	}
+
+	oldBytes, readErr := os.ReadFile(resolved)
+	existed := readErr == nil
+	if readErr != nil && !os.IsNotExist(readErr) {
+		return nil, fmt.Errorf("cannot read target file: %v", readErr)
+	}
+
+	var updated string
+	if createMode {
+		if existed {
+			return nil, fmt.Errorf("file already exists: %s (omit create=true and pass file_hash + old_text to patch)", resolved)
+		}
+		if !hasNewText {
+			return nil, fmt.Errorf("new_text is required when create=true")
+		}
+		updated = newText
+	} else {
+		if !existed {
+			return nil, fmt.Errorf("file does not exist: %s (set create=true to create it)", resolved)
+		}
+		actualHash := shortHash(oldBytes)
+		if expectedHash == "" {
+			return nil, fmt.Errorf("file_hash is required to patch existing file (current file_hash=%s)", actualHash)
+		}
+		if expectedHash != actualHash {
+			return nil, fmt.Errorf("file_hash mismatch: expected %s, actual %s — re-read file with fs_read first", expectedHash, actualHash)
+		}
+		if len(edits) == 0 {
+			if oldText == "" {
+				return nil, fmt.Errorf("old_text is required when create=false")
+			}
+			edits = []patchEdit{{OldText: oldText, NewText: newText, ReplaceAll: replaceAll}}
+		}
+		content := string(oldBytes)
+		fileHasCRLF := strings.Contains(content, "\r\n")
+		for idx, ed := range edits {
+			if ed.OldText == "" {
+				return nil, fmt.Errorf("edit[%d]: old_text cannot be empty", idx)
+			}
+			matchOld := ed.OldText
+			matchNew := ed.NewText
+			count := strings.Count(content, matchOld)
+			if count == 0 {
+				if fileHasCRLF && !strings.Contains(matchOld, "\r\n") && strings.Contains(matchOld, "\n") {
+					crlfOld := strings.ReplaceAll(matchOld, "\n", "\r\n")
+					if c := strings.Count(content, crlfOld); c > 0 {
+						matchOld = crlfOld
+						matchNew = strings.ReplaceAll(strings.ReplaceAll(matchNew, "\r\n", "\n"), "\n", "\r\n")
+						count = c
+					}
+				} else if !fileHasCRLF && strings.Contains(matchOld, "\r\n") {
+					lfOld := strings.ReplaceAll(matchOld, "\r\n", "\n")
+					if c := strings.Count(content, lfOld); c > 0 {
+						matchOld = lfOld
+						matchNew = strings.ReplaceAll(matchNew, "\r\n", "\n")
+						count = c
+					}
+				}
+			}
+			if count == 0 {
+				hint := closestLineHint(content, ed.OldText)
+				return nil, fmt.Errorf("edit[%d]: old_text not found in file%s", idx, hint)
+			}
+			if count > 1 && !ed.ReplaceAll {
+				return nil, fmt.Errorf("edit[%d]: old_text matched %d times; include more surrounding context or set replace_all=true", idx, count)
+			}
+			if ed.ReplaceAll {
+				content = strings.ReplaceAll(content, matchOld, matchNew)
+			} else {
+				content = strings.Replace(content, matchOld, matchNew, 1)
+			}
+		}
+		updated = content
+	}
+
+	perm := os.FileMode(0o644)
+	if existed {
+		if fi, statErr := os.Stat(resolved); statErr == nil {
+			perm = fi.Mode().Perm()
+		}
+	}
+	return &preparedFilePatch{
+		rawPath:  strArg(itemArgs, "path"),
+		resolved: resolved,
+		existed:  existed,
+		oldBytes: oldBytes,
+		updated:  updated,
+		perm:     perm,
+	}, nil
+}
+
+type verifySpec struct {
+	cmd            string
+	cwd            string
+	rollbackOnFail bool
+}
+
+func (p *Provider) prepareVerifySpec(args map[string]any, defaultDir string) (*verifySpec, error) {
+	cmd := strings.TrimSpace(strArg(args, "verify_cmd"))
+	if cmd == "" {
+		return nil, nil
+	}
+	if err := p.guard.CheckCommand(cmd); err != nil {
+		return nil, err
+	}
+	cwdRaw := strings.TrimSpace(strArg(args, "verify_cwd"))
+	if cwdRaw == "" {
+		cwdRaw = defaultDir
+	}
+	cwd, err := p.guard.ResolvePath(cwdRaw, "")
+	if err != nil {
+		return nil, fmt.Errorf("verify_cwd: %w", err)
+	}
+	if info, stErr := os.Stat(cwd); stErr != nil || !info.IsDir() {
+		return nil, fmt.Errorf("verify_cwd %s is not an existing directory", cwd)
+	}
+	return &verifySpec{
+		cmd:            cmd,
+		cwd:            cwd,
+		rollbackOnFail: boolArg(args, "rollback_on_fail", false),
+	}, nil
+}
+
+func (p *Provider) execVerifyCommand(ctx context.Context, command, cwd string) (int, int64, string) {
+	start := time.Now()
+	waitDur := time.Duration(p.guard.Config().SyncExecMS) * time.Millisecond
+	if waitDur <= 0 {
+		waitDur = 18 * time.Second
+	}
+	if waitDur > 20*time.Second {
+		waitDur = 20 * time.Second
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		if rem := time.Until(dl) - 350*time.Millisecond; rem > time.Second && rem < waitDur {
+			waitDur = rem
+		}
+	}
+
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/zsh"
+	}
+	cmd := exec.Command(shell, "-lc", command)
+	cmd.Dir = cwd
+	_, env := config.BuildAugmentedEnv(map[string]string{
+		"PAGER":     "cat",
+		"GIT_PAGER": "cat",
+	})
+	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	if err := cmd.Start(); err != nil {
+		return -1, time.Since(start).Milliseconds(), fmt.Sprintf("failed to start verify_cmd: %v", err)
+	}
+	pid := cmd.Process.Pid
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	timer := time.NewTimer(waitDur)
+	defer timer.Stop()
+
+	timedOut := false
+	var waitErr error
+	select {
+	case waitErr = <-waitCh:
+	case <-timer.C:
+		timedOut = true
+	case <-ctx.Done():
+		timedOut = true
+	}
+
+	if timedOut {
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			select {
+			case <-waitCh:
+			case <-time.After(300 * time.Millisecond):
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				<-waitCh
+			}
+		}
+		raw := outBuf.String()
+		raw += fmt.Sprintf("\n[verify_cmd timed out after %s; use term_run for longer test suites]", waitDur.Round(100*time.Millisecond))
+		return 124, time.Since(start).Milliseconds(), raw
+	}
+
+	exitCode := 0
+	if waitErr != nil {
+		if exitErr, ok := waitErr.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = -1
+		}
+	}
+	cleaned := outBuf.String()
+	if dehydrated, _ := policy.DehydrateCommandOutput(cleaned, exitCode); dehydrated != "" {
+		cleaned = dehydrated
+	}
+	return exitCode, time.Since(start).Milliseconds(), cleaned
+}
+
+func (p *Provider) finalizePatchPostCommit(ctx context.Context, res *protocol.ToolResult, snapID string, touchedFiles []string, vSpec *verifySpec, checkpointNote string) *protocol.ToolResult {
+	if res.Meta == nil {
+		res.Meta = map[string]any{}
+	}
+	stepsSaved, _ := res.Meta["steps_saved"].(int)
+
+	if vSpec != nil {
+		exitCode, durMS, verifyOut := p.execVerifyCommand(ctx, vSpec.cmd, vSpec.cwd)
+		stepsSaved++
+		res.Meta["verify_exit_code"] = exitCode
+		res.Meta["verify_duration_ms"] = durMS
+		trimmedOut := strings.TrimSpace(verifyOut)
+		if trimmedOut == "" {
+			trimmedOut = "(no command output)"
+		}
+		res.Content[0].Text += fmt.Sprintf("\n[verify_cmd: %s | exit_code: %d | %dms]\n%s\n", vSpec.cmd, exitCode, durMS, trimmedOut)
+		if exitCode != 0 && vSpec.rollbackOnFail {
+			_, _ = p.handleRevert(map[string]any{"snapshot_id": snapID})
+			stepsSaved++
+			res.IsError = true
+			res.Meta["rolled_back"] = true
+			res.Meta["steps_saved"] = stepsSaved
+			res.Content[0].Text += fmt.Sprintf("[rollback_on_fail: true — automatically reverted snapshot %s; working tree restored]\n", snapID)
+			return res
+		}
+	}
+
+	if stepsSaved > 0 {
+		res.Meta["steps_saved"] = stepsSaved
+	}
+	if p.checkpoints != nil {
+		p.checkpoints.RecordPatch(touchedFiles, snapID)
+		if checkpointNote != "" && (vSpec == nil || res.Meta["verify_exit_code"] == 0) {
+			if cp, cpErr := p.checkpoints.SaveCheckpoint(checkpointNote); cpErr == nil && cp != nil {
+				res.Meta["checkpoint_saved"] = true
+				res.Content[0].Text += fmt.Sprintf("\n[checkpoint_saved: updated=%s | next turn auto-resets step counter]", cp.UpdatedAt)
+			}
+		}
+	}
+	return res
+}
+
+func (p *Provider) handleBatchPatch(ctx context.Context, specs []map[string]any, outerArgs map[string]any) (*protocol.ToolResult, error) {
+	resolvedPaths := make([]string, len(specs))
+	seen := make(map[string]int, len(specs))
+	for i, sp := range specs {
+		rp := strArg(sp, "path")
+		res, err := p.guard.ResolvePath(rp, "")
+		if err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("files_json[%d] (%s): %v (transaction aborted; 0 files modified)", i, rp, err)), nil
+		}
+		if prev, dup := seen[res]; dup {
+			return protocol.ErrorResult(fmt.Sprintf("files_json[%d] duplicates files_json[%d] (%s); merge hunks into edits_json instead", i, prev, res)), nil
+		}
+		seen[res] = i
+		resolvedPaths[i] = res
+	}
+
+	vSpec, vErr := p.prepareVerifySpec(outerArgs, filepath.Dir(resolvedPaths[0]))
+	if vErr != nil {
+		return protocol.ErrorResult(vErr.Error()), nil
+	}
+	checkpointNote := strings.TrimSpace(strArg(outerArgs, "checkpoint_note"))
+
+	unlock := p.lockFilesSorted(resolvedPaths)
+	unlocked := false
+	releaseLocks := func() {
+		if !unlocked {
+			unlocked = true
+			unlock()
+		}
+	}
+	defer releaseLocks()
+
+	// Phase 1: Pure in-memory validation across all files (zero disk writes if any file fails).
+	prepared := make([]*preparedFilePatch, len(specs))
+	for i, sp := range specs {
+		pf, err := computePatchedContent(resolvedPaths[i], sp)
+		if err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("files_json[%d] (%s): %v (transaction aborted; 0 files modified)", i, resolvedPaths[i], err)), nil
+		}
+		prepared[i] = pf
+	}
+
+	// Phase 2: Persist batch snapshot before modifying target files.
+	snapID, err := p.createBatchSnapshot(prepared)
+	if err != nil {
+		return protocol.ErrorResult(fmt.Sprintf("batch snapshot failed: %v", err)), nil
+	}
+
+	// Phase 3: Commit atomic writes (rolling back prior files on unexpected OS write failure).
+	for i, pf := range prepared {
+		if !pf.existed {
+			if mkErr := os.MkdirAll(filepath.Dir(pf.resolved), 0o755); mkErr != nil {
+				p.rollbackPrepared(prepared[:i])
+				return protocol.ErrorResult(fmt.Sprintf("files_json[%d] mkdir failed: %v (rolled back prior writes)", i, mkErr)), nil
+			}
+		}
+		if wErr := atomicWriteFile(pf.resolved, []byte(pf.updated), pf.perm); wErr != nil {
+			p.rollbackPrepared(prepared[:i])
+			return protocol.ErrorResult(fmt.Sprintf("files_json[%d] atomic write failed: %v (rolled back prior writes)", i, wErr)), nil
+		}
+	}
+	p.invalidateTreeCache()
+	releaseLocks()
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Patched %d files transactionally\nsnapshot_id: %s\n", len(prepared), snapID))
+	fileMetas := make([]map[string]any, 0, len(prepared))
+	touched := make([]string, 0, len(prepared))
+	for _, pf := range prepared {
+		nh := shortHash([]byte(pf.updated))
+		sb.WriteString(fmt.Sprintf("\n## %s (new_file_hash: %s)\n%s", pf.resolved, nh, buildSimpleDiff(pf.resolved, string(pf.oldBytes), pf.updated)))
+		fileMetas = append(fileMetas, map[string]any{
+			"path":          pf.resolved,
+			"new_file_hash": nh,
+		})
+		touched = append(touched, fmt.Sprintf("%s (%s)", pf.resolved, nh))
+	}
+	stepsSaved := len(prepared) - 1
+	if stepsSaved < 0 {
+		stepsSaved = 0
+	}
+	res := protocol.TextResult(sb.String(), map[string]any{
+		"batch_count": len(prepared),
+		"steps_saved": stepsSaved,
+		"snapshot_id": snapID,
+		"files":       fileMetas,
+	})
+	return p.finalizePatchPostCommit(ctx, res, snapID, touched, vSpec, checkpointNote), nil
+}
+
+func (p *Provider) rollbackPrepared(committed []*preparedFilePatch) {
+	for i := len(committed) - 1; i >= 0; i-- {
+		pf := committed[i]
+		if !pf.existed {
+			_ = os.Remove(pf.resolved)
+		} else {
+			_ = atomicWriteFile(pf.resolved, pf.oldBytes, pf.perm)
+		}
+	}
+}
+
+func (p *Provider) createBatchSnapshot(prepared []*preparedFilePatch) (string, error) {
+	if err := os.MkdirAll(p.snapshotsDir, 0o700); err != nil {
+		return "", err
+	}
+	snapID := fmt.Sprintf("snap_batch_%d_%s", time.Now().UTC().UnixNano(), shortHash([]byte(prepared[0].resolved))[:6])
+	items := make([]batchSnapshotItem, len(prepared))
+	var totalBytes int64
+	for i, pf := range prepared {
+		bakName := ""
+		if pf.existed {
+			bakName = fmt.Sprintf("%s.%d.bak", snapID, i)
+			if err := os.WriteFile(filepath.Join(p.snapshotsDir, bakName), pf.oldBytes, 0o600); err != nil {
+				return "", err
+			}
+		}
+		totalBytes += int64(len(pf.oldBytes))
+		items[i] = batchSnapshotItem{
+			TargetPath: pf.resolved,
+			Existed:    pf.existed,
+			SizeBytes:  int64(len(pf.oldBytes)),
+			BakFile:    bakName,
+		}
+	}
+	meta := snapshotMeta{
+		ID:         snapID,
+		TargetPath: prepared[0].resolved,
+		Existed:    prepared[0].existed,
+		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
+		SizeBytes:  totalBytes,
+		Batch:      items,
+	}
+	mb, _ := json.MarshalIndent(meta, "", "  ")
+	if err := os.WriteFile(filepath.Join(p.snapshotsDir, snapID+".json"), mb, 0o600); err != nil {
+		return "", err
+	}
+	go p.pruneSnapshots()
+	return snapID, nil
+}
+
+func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
+	if batchSpecs, hasBatch, batchErr := parseBatchPatchSpecs(args); batchErr != nil {
+		return protocol.ErrorResult(batchErr.Error()), nil
+	} else if hasBatch {
+		return p.handleBatchPatch(ctx, batchSpecs, args)
+	}
 	rawPath := strArg(args, "path")
 	resolved, err := p.guard.ResolvePath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
+	vSpec, vErr := p.prepareVerifySpec(args, filepath.Dir(resolved))
+	if vErr != nil {
+		return protocol.ErrorResult(vErr.Error()), nil
+	}
+	checkpointNote := strings.TrimSpace(strArg(args, "checkpoint_note"))
 	createMode := boolArg(args, "create", false)
 	replaceAll := boolArg(args, "replace_all", false)
 	expectedHash := strArg(args, "file_hash")
@@ -657,7 +1274,14 @@ func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error
 
 	mu := p.lockForFile(resolved)
 	mu.Lock()
-	defer mu.Unlock()
+	unlocked := false
+	releaseLock := func() {
+		if !unlocked {
+			unlocked = true
+			mu.Unlock()
+		}
+	}
+	defer releaseLock()
 
 	oldBytes, readErr := os.ReadFile(resolved)
 	existed := readErr == nil
@@ -752,20 +1376,46 @@ func (p *Provider) handlePatch(args map[string]any) (*protocol.ToolResult, error
 		return protocol.ErrorResult(fmt.Sprintf("atomic write failed: %v", err)), nil
 	}
 	p.invalidateTreeCache()
+	releaseLock()
 
 	newHash := shortHash([]byte(updated))
 	diffSummary := buildSimpleDiff(resolved, string(oldBytes), updated)
 	msg := fmt.Sprintf("Patched %s\nsnapshot_id: %s\nnew_file_hash: %s\n\n%s", resolved, snapID, newHash, diffSummary)
-	return protocol.TextResult(msg, map[string]any{
+	res := protocol.TextResult(msg, map[string]any{
 		"path":          resolved,
 		"snapshot_id":   snapID,
 		"new_file_hash": newHash,
-	}), nil
+	})
+	return p.finalizePatchPostCommit(ctx, res, snapID, []string{fmt.Sprintf("%s (%s)", resolved, newHash)}, vSpec, checkpointNote), nil
 }
 
 func (p *Provider) handleRevert(args map[string]any) (*protocol.ToolResult, error) {
 	snapID := strings.TrimSpace(strArg(args, "snapshot_id"))
+	clearCP := boolArg(args, "clear_checkpoint", false)
+	cpNote := strings.TrimSpace(strArg(args, "checkpoint_note"))
 	if snapID == "" {
+		if clearCP && cpNote == "" {
+			if p.checkpoints != nil {
+				if err := p.checkpoints.ClearCheckpoint(); err != nil {
+					return protocol.ErrorResult(fmt.Sprintf("clear checkpoint failed: %v", err)), nil
+				}
+			}
+			return protocol.TextResult("Cleared active task checkpoint.", map[string]any{"checkpoint_cleared": true}), nil
+		}
+		if cpNote != "" {
+			if p.checkpoints == nil {
+				return protocol.ErrorResult("checkpoint store is not initialized"), nil
+			}
+			if clearCP {
+				_ = p.checkpoints.ClearCheckpoint()
+			}
+			cp, err := p.checkpoints.SaveCheckpoint(cpNote)
+			if err != nil {
+				return protocol.ErrorResult(fmt.Sprintf("save checkpoint failed: %v", err)), nil
+			}
+			msg := fmt.Sprintf("Saved compaction-proof task checkpoint (updated=%s, last_snapshot=%s).\nNext user turn will auto-reset step counter and inject this checkpoint on step 1.\n\n%s", cp.UpdatedAt, cp.LastSnapID, cp.Note)
+			return protocol.TextResult(msg, map[string]any{"checkpoint_saved": true, "checkpoint": cp}), nil
+		}
 		return p.listSnapshotsResult(args)
 	}
 	if strings.Contains(snapID, "/") || strings.Contains(snapID, "..") {
@@ -779,6 +1429,9 @@ func (p *Provider) handleRevert(args map[string]any) (*protocol.ToolResult, erro
 	var meta snapshotMeta
 	if err := json.Unmarshal(metaBytes, &meta); err != nil {
 		return protocol.ErrorResult(fmt.Sprintf("corrupt snapshot metadata: %v", err)), nil
+	}
+	if len(meta.Batch) > 0 {
+		return p.revertBatchSnapshot(snapID, meta.Batch)
 	}
 	resolved, err := p.guard.ResolvePath(meta.TargetPath, "")
 	if err != nil {
@@ -847,6 +1500,70 @@ func (p *Provider) createSnapshot(targetPath string, existed bool, origData []by
 	return snapID, nil
 }
 
+func (p *Provider) revertBatchSnapshot(snapID string, batch []batchSnapshotItem) (*protocol.ToolResult, error) {
+	resolvedPaths := make([]string, len(batch))
+	for i, it := range batch {
+		res, err := p.guard.ResolvePath(it.TargetPath, "")
+		if err != nil {
+			return protocol.ErrorResult(err.Error()), nil
+		}
+		resolvedPaths[i] = res
+	}
+	unlock := p.lockFilesSorted(resolvedPaths)
+	defer unlock()
+
+	// Pre-read all required backup payloads before mutating disk.
+	payloads := make([][]byte, len(batch))
+	for i, it := range batch {
+		if !it.Existed {
+			continue
+		}
+		bakName := it.BakFile
+		if bakName == "" || strings.Contains(bakName, "/") || strings.Contains(bakName, "..") {
+			return protocol.ErrorResult(fmt.Sprintf("invalid backup payload reference in batch snapshot: %s", bakName)), nil
+		}
+		b, err := os.ReadFile(filepath.Join(p.snapshotsDir, bakName))
+		if err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("batch snapshot payload missing (%s): %v", bakName, err)), nil
+		}
+		payloads[i] = b
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Restored %d files from batch snapshot %s:\n", len(batch), snapID))
+	restoredFiles := make([]map[string]any, 0, len(batch))
+	for i, it := range batch {
+		res := resolvedPaths[i]
+		if !it.Existed {
+			if err := os.Remove(res); err != nil && !os.IsNotExist(err) {
+				return protocol.ErrorResult(fmt.Sprintf("failed to remove created file %s: %v", res, err)), nil
+			}
+			sb.WriteString(fmt.Sprintf("- %s (removed newly created file)\n", res))
+			restoredFiles = append(restoredFiles, map[string]any{"path": res, "removed": true})
+			continue
+		}
+		perm := os.FileMode(0o644)
+		if fi, statErr := os.Stat(res); statErr == nil {
+			perm = fi.Mode().Perm()
+		}
+		if err := os.MkdirAll(filepath.Dir(res), 0o755); err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("mkdir failed for %s: %v", res, err)), nil
+		}
+		if err := atomicWriteFile(res, payloads[i], perm); err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("restore failed for %s: %v", res, err)), nil
+		}
+		nh := shortHash(payloads[i])
+		sb.WriteString(fmt.Sprintf("- %s (file_hash=%s)\n", res, nh))
+		restoredFiles = append(restoredFiles, map[string]any{"path": res, "file_hash": nh})
+	}
+	p.invalidateTreeCache()
+	return protocol.TextResult(sb.String(), map[string]any{
+		"snapshot_id": snapID,
+		"batch_count": len(batch),
+		"files":       restoredFiles,
+	}), nil
+}
+
 func (p *Provider) pruneSnapshots() {
 	p.pruneMu.Lock()
 	defer p.pruneMu.Unlock()
@@ -855,6 +1572,32 @@ func (p *Provider) pruneSnapshots() {
 	if err != nil {
 		return
 	}
+	bakFilesByID := make(map[string][]string)
+	bakSizeByID := make(map[string]int64)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".bak") {
+			continue
+		}
+		baseID := strings.TrimSuffix(name, ".bak")
+		if dotIdx := strings.LastIndexByte(baseID, '.'); dotIdx > 0 {
+			allDigits := true
+			for _, ch := range baseID[dotIdx+1:] {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				baseID = baseID[:dotIdx]
+			}
+		}
+		bakFilesByID[baseID] = append(bakFilesByID[baseID], name)
+		if info, iErr := e.Info(); iErr == nil {
+			bakSizeByID[baseID] += info.Size()
+		}
+	}
+
 	type item struct {
 		id      string
 		modTime time.Time
@@ -870,10 +1613,7 @@ func (p *Provider) pruneSnapshots() {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
-		size := info.Size()
-		if bi, err := os.Stat(filepath.Join(p.snapshotsDir, id+".bak")); err == nil {
-			size += bi.Size()
-		}
+		size := info.Size() + bakSizeByID[id]
 		metas = append(metas, item{id: id, modTime: info.ModTime(), size: size})
 	}
 	sort.Slice(metas, func(i, j int) bool {
@@ -884,18 +1624,45 @@ func (p *Provider) pruneSnapshots() {
 		totalBytes += m.size
 		if (cfg.SnapshotMaxCount > 0 && idx >= cfg.SnapshotMaxCount) || (cfg.SnapshotMaxBytes > 0 && totalBytes > cfg.SnapshotMaxBytes) {
 			_ = os.Remove(filepath.Join(p.snapshotsDir, m.id+".json"))
-			_ = os.Remove(filepath.Join(p.snapshotsDir, m.id+".bak"))
+			for _, bf := range bakFilesByID[m.id] {
+				_ = os.Remove(filepath.Join(p.snapshotsDir, bf))
+			}
 		}
 	}
 }
 
-func (p *Provider) lockForFile(path string) *sync.Mutex {
+func (p *Provider) stripeIndexForFile(path string) int {
 	var h uint32 = 2166136261
 	for i := 0; i < len(path); i++ {
 		h ^= uint32(path[i])
 		h *= 16777619
 	}
-	return &p.fileLocks[h%uint32(len(p.fileLocks))]
+	return int(h % uint32(len(p.fileLocks)))
+}
+
+func (p *Provider) lockForFile(path string) *sync.Mutex {
+	return &p.fileLocks[p.stripeIndexForFile(path)]
+}
+
+func (p *Provider) lockFilesSorted(paths []string) func() {
+	seen := make(map[int]bool, len(paths))
+	indices := make([]int, 0, len(paths))
+	for _, pt := range paths {
+		idx := p.stripeIndexForFile(pt)
+		if !seen[idx] {
+			seen[idx] = true
+			indices = append(indices, idx)
+		}
+	}
+	sort.Ints(indices)
+	for _, idx := range indices {
+		p.fileLocks[idx].Lock()
+	}
+	return func() {
+		for i := len(indices) - 1; i >= 0; i-- {
+			p.fileLocks[indices[i]].Unlock()
+		}
+	}
 }
 
 func (p *Provider) invalidateTreeCache() {
@@ -987,22 +1754,53 @@ func (p *Provider) listSnapshotsResult(args map[string]any) (*protocol.ToolResul
 		if json.Unmarshal(mb, &meta) != nil || meta.ID == "" {
 			continue
 		}
-		targetRes, gErr := p.guard.ResolvePath(meta.TargetPath, "")
-		if gErr != nil {
-			continue
-		}
-		if filterResolved != "" && targetRes != filterResolved && !strings.HasPrefix(targetRes, filterResolved+string(os.PathSeparator)) {
-			continue
+		if len(meta.Batch) > 0 {
+			matched := filterResolved == ""
+			validAll := true
+			for bi := range meta.Batch {
+				tr, gErr := p.guard.ResolvePath(meta.Batch[bi].TargetPath, "")
+				if gErr != nil {
+					validAll = false
+					break
+				}
+				meta.Batch[bi].TargetPath = tr
+				if filterResolved != "" && (tr == filterResolved || strings.HasPrefix(tr, filterResolved+string(os.PathSeparator))) {
+					matched = true
+				}
+			}
+			if !validAll || !matched {
+				continue
+			}
+			meta.TargetPath = meta.Batch[0].TargetPath
+		} else {
+			targetRes, gErr := p.guard.ResolvePath(meta.TargetPath, "")
+			if gErr != nil {
+				continue
+			}
+			if filterResolved != "" && targetRes != filterResolved && !strings.HasPrefix(targetRes, filterResolved+string(os.PathSeparator)) {
+				continue
+			}
+			meta.TargetPath = targetRes
 		}
 		var mt time.Time
 		if info, iErr := e.Info(); iErr == nil {
 			mt = info.ModTime()
 		}
-		meta.TargetPath = targetRes
 		rows = append(rows, snapRow{meta: meta, modTime: mt})
 	}
+	var cpPrefix string
+	var activeCP *protocol.TaskCheckpoint
+	if p.checkpoints != nil {
+		if activeCP = p.checkpoints.GetCheckpoint(); activeCP != nil {
+			cpPrefix = fmt.Sprintf("[active_checkpoint | updated=%s | last_snapshot=%s]\n%s\n\n", activeCP.UpdatedAt, activeCP.LastSnapID, activeCP.Note)
+		}
+	}
 	if len(rows) == 0 {
-		return protocol.TextResult("No matching snapshots available.", map[string]any{"count": 0}), nil
+		meta := map[string]any{"count": 0}
+		if activeCP != nil {
+			meta["active_checkpoint"] = activeCP
+		}
+		return protocol.TextResult(cpPrefix+"No matching snapshots available.", meta), nil
 	}
 
 	sort.Slice(rows, func(i, j int) bool {
@@ -1018,18 +1816,41 @@ func (p *Provider) listSnapshotsResult(args map[string]any) (*protocol.ToolResul
 	}
 
 	var sb strings.Builder
+	if cpPrefix != "" {
+		sb.WriteString(cpPrefix)
+	}
+	snapList := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
 		action := "edit"
-		if !r.meta.Existed {
+		targetDisp := r.meta.TargetPath
+		if len(r.meta.Batch) > 0 {
+			action = fmt.Sprintf("batch(%d)", len(r.meta.Batch))
+			names := make([]string, 0, len(r.meta.Batch))
+			for _, it := range r.meta.Batch {
+				names = append(names, it.TargetPath)
+			}
+			targetDisp = strings.Join(names, ", ")
+		} else if !r.meta.Existed {
 			action = "create"
 		}
 		sb.WriteString(fmt.Sprintf("- %s | %s | %s | %dB | %s\n",
-			r.meta.ID, r.meta.CreatedAt, action, r.meta.SizeBytes, r.meta.TargetPath))
+			r.meta.ID, r.meta.CreatedAt, action, r.meta.SizeBytes, targetDisp))
+		snapList = append(snapList, map[string]any{
+			"id":         r.meta.ID,
+			"created_at": r.meta.CreatedAt,
+			"action":     action,
+			"size_bytes": r.meta.SizeBytes,
+			"target":     targetDisp,
+		})
 	}
 	if total > len(rows) {
 		sb.WriteString(fmt.Sprintf("... [showing %d of %d snapshots]\n", len(rows), total))
 	}
-	return protocol.TextResult(sb.String(), map[string]any{"count": len(rows), "total": total}), nil
+	listMeta := map[string]any{"count": len(rows), "total": total, "snapshots": snapList}
+	if activeCP != nil {
+		listMeta["active_checkpoint"] = activeCP
+	}
+	return protocol.TextResult(sb.String(), listMeta), nil
 }
 
 func parsePatchEdits(args map[string]any) ([]patchEdit, bool, error) {
@@ -1378,11 +2199,15 @@ func buildNativeLineMatcher(query string, caseSensitive bool, fixedStrings bool)
 	return func(line string) bool { return strings.Contains(strings.ToLower(line), qLower) }
 }
 
-func isRGMatchLine(line, resolvedRoot string) bool {
+func parseRGMatchFile(line, resolvedRoot string, statCache map[string]bool) (string, bool) {
 	rest := line
+	prefixLen := 0
 	if strings.HasPrefix(line, resolvedRoot) {
 		rest = line[len(resolvedRoot):]
+		prefixLen = len(resolvedRoot)
 	}
+	var fallbackPath string
+	var fallbackMatch bool
 	for i := 0; i < len(rest); i++ {
 		if rest[i] != ':' && rest[i] != '-' {
 			continue
@@ -1393,10 +2218,63 @@ func isRGMatchLine(line, resolvedRoot string) bool {
 			j++
 		}
 		if j > i+1 && j < len(rest) && rest[j] == sep {
-			return sep == ':'
+			cand := line[:prefixLen+i]
+			if fallbackPath == "" {
+				fallbackPath = cand
+				fallbackMatch = (sep == ':')
+			}
+			exists, cached := statCache[cand]
+			if !cached {
+				if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+					exists = true
+				}
+				statCache[cand] = exists
+			}
+			if exists {
+				return cand, sep == ':'
+			}
 		}
 	}
-	return false
+	return fallbackPath, fallbackMatch
+}
+
+func appendSearchFileHashes(out string, matchedFiles []string) (string, map[string]string) {
+	if len(matchedFiles) == 0 {
+		return out, nil
+	}
+	const maxHashFiles = 25
+	limit := len(matchedFiles)
+	if limit > maxHashFiles {
+		limit = maxHashFiles
+	}
+	hashMap := make(map[string]string, limit)
+	var sb strings.Builder
+	sb.WriteString(out)
+	sb.WriteString("\n\n[file_hashes]")
+	added := 0
+	for i := 0; i < limit; i++ {
+		fp := matchedFiles[i]
+		fi, err := os.Stat(fp)
+		if err != nil || fi.IsDir() || fi.Size() > maxReadableFileBytes {
+			continue
+		}
+		data, err := os.ReadFile(fp)
+		if err != nil || isBinarySample(data) {
+			continue
+		}
+		h := shortHash(data)
+		lineCount := bytes.Count(data, []byte{'\n'}) + 1
+		hashMap[fp] = h
+		sb.WriteString(fmt.Sprintf("\n%s: %s (%d lines)", fp, h, lineCount))
+		added++
+	}
+	if added == 0 {
+		return out, nil
+	}
+	if len(matchedFiles) > limit {
+		sb.WriteString(fmt.Sprintf("\n... [%d more matched files omitted]", len(matchedFiles)-limit))
+	}
+	return sb.String(), hashMap
 }
 
 func findRipgrep() string {

@@ -18,6 +18,7 @@ import (
 	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/mcp"
 	"gemini-gravity/internal/protocol"
+	"gemini-gravity/internal/ui"
 )
 
 type localBackend struct {
@@ -53,6 +54,12 @@ func main() {
 		case "doctor":
 			runDoctor()
 			return
+		case "ui":
+			runUI(os.Args[2:])
+			return
+		case "logs":
+			runLogs(os.Args[2:])
+			return
 		case "uninstall":
 			purge := len(os.Args) > 2 && os.Args[2] == "--purge"
 			runUninstall(purge)
@@ -61,7 +68,7 @@ func main() {
 			fmt.Printf("%s %s\n", mcp.ServerName, protocol.Version)
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | call <tool> [json|--stdin] | tools | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
+			fmt.Fprintf(os.Stderr, "unknown subcommand %q\nusage: gemini-gravity [--transport stdio] | daemon | ui [--port N] [--no-open] [--foreground] [--rotate-token] | logs [-n N] [-f] | call <tool> [json|--stdin] | tools | status | reload | doctor | uninstall [--purge] | version\n", os.Args[1])
 			os.Exit(2)
 		}
 	}
@@ -97,6 +104,31 @@ func runDaemon() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if cfg.UIEnabled {
+		tok, tokErr := ui.LoadOrCreateToken(paths.UITokenFile, false)
+		if tokErr == nil {
+			uiSrv, uiErr := ui.NewRouterServer(paths, router, tok)
+			if uiErr == nil {
+				uiLn, lnErr := uiSrv.Listen(cfg.UIPort)
+				if lnErr != nil {
+					uiLn, lnErr = uiSrv.Listen(0)
+				}
+				if lnErr == nil {
+					uiURL := "htt" + "p://" + uiLn.Addr().String()
+					router.SetUIAccess(uiURL, func(rotate bool) (string, error) {
+						return ui.LoadOrCreateToken(paths.UITokenFile, rotate)
+					})
+					fmt.Fprintf(os.Stderr, "[gemini-gravity] resident local console listening on %s\n", uiURL)
+					go func() {
+						_ = uiSrv.Serve(ctx, uiLn)
+					}()
+				} else {
+					fmt.Fprintf(os.Stderr, "[gemini-gravity] warning: resident console bind failed: %v\n", lnErr)
+				}
+			}
+		}
+	}
 
 	fmt.Fprintf(os.Stderr, "[gemini-gravity] host-bridge listening on %s (fallback: %s)\n", paths.SocketPath, paths.FallbackDir)
 	if err := daemon.Serve(ctx); err != nil {
@@ -140,14 +172,14 @@ func runStdio(direct bool) {
 
 func runCall(rawArgs []string) {
 	if len(rawArgs) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: ggrav call <tool_name> ['{\"key\":\"val\"}' | --stdin] [--raw] [--timeout 20]")
+		fmt.Fprintln(os.Stderr, "usage: ggrav call <tool_name> ['{\"key\":\"val\"}' | --stdin] [--raw] [--timeout 24]")
 		os.Exit(2)
 	}
 	toolName := ""
 	jsonArg := ""
 	fromStdin := false
 	rawOut := false
-	timeoutSec := 20
+	timeoutSec := 24
 
 	for i := 0; i < len(rawArgs); i++ {
 		a := rawArgs[i]
@@ -195,7 +227,7 @@ func runCall(rawArgs []string) {
 	}
 
 	if timeoutSec <= 0 {
-		timeoutSec = 20
+		timeoutSec = 24
 	}
 	paths := config.ResolvePaths()
 	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
@@ -362,5 +394,168 @@ func runUninstall(purge bool) {
 		fmt.Printf("Uninstalled gemini-gravity and purged %s.\n", paths.HomeDir)
 	} else {
 		fmt.Printf("Uninstalled gemini-gravity daemon & binaries (kept %s; pass --purge to remove).\n", paths.HomeDir)
+	}
+}
+
+func runUI(rawArgs []string) {
+	fs := flag.NewFlagSet("ui", flag.ExitOnError)
+	port := fs.Int("port", 0, "Optional custom localhost port (default attaches to resident daemon UI)")
+	noOpen := fs.Bool("no-open", false, "Do not automatically open browser")
+	token := fs.String("token", "", "Optional fixed Bearer token for standalone foreground mode")
+	foreground := fs.Bool("foreground", false, "Run standalone UI server in foreground instead of using resident daemon")
+	rotateToken := fs.Bool("rotate-token", false, "Rotate the persistent 0600 local console session token")
+	_ = fs.Parse(rawArgs)
+
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	if !*foreground && *port == 0 && *token == "" {
+		sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+		raw, err := client.Call(sctx, "ui/open", map[string]any{
+			"open":   !*noOpen,
+			"rotate": *rotateToken,
+		})
+		scancel()
+		if err == nil {
+			var info map[string]any
+			_ = json.Unmarshal(raw, &info)
+			consoleURL, _ := info["console_url"].(string)
+			tok, _ := info["token"].(string)
+			if consoleURL != "" && tok != "" {
+				fmt.Printf("gemini-gravity v%s Resident Local Console (24/7 launchd)\n", protocol.Version)
+				fmt.Printf("  Console URL : %s\n", consoleURL)
+				fmt.Println("  Hosted by background daemon — terminal window does not need to stay open.")
+				return
+			}
+		}
+	}
+
+	if *rotateToken {
+		if _, err := ui.LoadOrCreateToken(paths.UITokenFile, true); err != nil {
+			fmt.Fprintf(os.Stderr, "rotate ui token failed: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	effTok := *token
+	if effTok == "" {
+		effTok, _ = ui.LoadOrCreateToken(paths.UITokenFile, false)
+	}
+	srv, err := ui.NewServer(paths, client, effTok)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "init ui server failed: %v\n", err)
+		os.Exit(1)
+	}
+	ln, err := srv.Listen(*port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen 127.0.0.1:%d failed: %v\n", *port, err)
+		os.Exit(1)
+	}
+	addr := ln.Addr().String()
+	consoleURL := fmt.Sprintf("http://%s/?token=%s", addr, srv.Token())
+
+	fmt.Printf("gemini-gravity v%s Local Console (foreground)\n", protocol.Version)
+	fmt.Printf("  Console URL : %s\n", consoleURL)
+	fmt.Println("  Press Ctrl+C to stop the foreground console.")
+
+	if !*noOpen {
+		_ = exec.Command("/usr/bin/open", consoleURL).Start()
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := srv.Serve(ctx, ln); err != nil {
+		fmt.Fprintf(os.Stderr, "ui server error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runLogs(rawArgs []string) {
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	limit := fs.Int("n", 30, "Number of recent audit entries to display")
+	follow := fs.Bool("f", false, "Follow live audit entries")
+	_ = fs.Parse(rawArgs)
+
+	paths := config.ResolvePaths()
+	client := bridge.NewClientWithFallback(paths.SocketPath, paths.FallbackDir)
+	defer client.Close()
+
+	fetchLogs := func(params map[string]any) ([]map[string]any, int64, error) {
+		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer ccancel()
+		raw, err := client.Call(cctx, "logs", params)
+		if err != nil {
+			return nil, 0, err
+		}
+		var resp struct {
+			Entries    []map[string]any `json:"entries"`
+			NextOffset int64            `json:"next_offset"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil {
+			return nil, 0, err
+		}
+		return resp.Entries, resp.NextOffset, nil
+	}
+
+	entries, offset, err := fetchLogs(map[string]any{"limit": *limit})
+	if err != nil {
+		entries, err = ui.ReadRecentAuditEntries(paths.AuditLogFile, *limit)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "read audit log failed: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	printAuditRow := func(e map[string]any) {
+		ts, _ := e["ts"].(string)
+		if len(ts) >= 19 {
+			ts = ts[11:19]
+		}
+		st, _ := e["status"].(string)
+		tool, _ := e["tool"].(string)
+		lat := int64(0)
+		if v, ok := e["latency_ms"].(float64); ok {
+			lat = int64(v)
+		}
+		savedStr := ""
+		if sv, ok := e["steps_saved"].(float64); ok && int(sv) > 0 {
+			savedStr = fmt.Sprintf(" [-%d steps]", int(sv))
+		}
+		argsStr, _ := e["args"].(string)
+		if errStr, ok := e["error"].(string); ok && errStr != "" {
+			argsStr = "[ERR] " + errStr
+		}
+		if len(argsStr) > 96 {
+			argsStr = argsStr[:93] + "..."
+		}
+		fmt.Printf("%s  %-10s %5dms  %-18s %s\n", ts, strings.ToUpper(st), lat, tool+savedStr, argsStr)
+	}
+
+	for _, e := range entries {
+		printAuditRow(e)
+	}
+	if !*follow {
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			newEntries, nextOff, fErr := fetchLogs(map[string]any{"offset": offset})
+			if fErr != nil {
+				continue
+			}
+			offset = nextOff
+			for _, obj := range newEntries {
+				printAuditRow(obj)
+			}
+		}
 	}
 }

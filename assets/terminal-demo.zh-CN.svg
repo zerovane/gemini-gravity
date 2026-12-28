@@ -190,7 +190,7 @@
 
   <rect x="734" y="21" width="156" height="22" rx="11" fill="#0D1117" stroke="#238636" stroke-opacity="0.65" stroke-width="1"/>
   <circle cx="749" cy="32" r="3.8" fill="#3FB950" class="pulse-dot"/>
-  <text x="760" y="36" class="mono-sm" fill="#7EE787">v0.2.0 · 0% CPU</text>
+  <text x="760" y="36" class="mono-sm" fill="#7EE787">v0.3.0 · 0% CPU</text>
 
   <!-- 3-Scene Stepper Bar -->
   <rect x="13" y="53" width="894" height="42" fill="#0D121A"/>

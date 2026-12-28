@@ -25,7 +25,7 @@ cd gemini-gravity
 ### 方式二：下载免依赖预编译包（无需安装 Go）
 
 1. 前往 **[Releases](../../releases/latest)** 下载 `gemini-gravity-<版本>-darwin-arm64.tar.gz`（Apple Silicon）或 `amd64`（Intel）并解压。
-2. 双击运行 **`Install-Gemini-Gravity.command`**（或在终端执行）。脚本会自动安装 `~/.local/bin/gemini-gravity`（及短命令 `ggrav`）、完成 TCC 稳定签名、拉起 `launchd` 后台守护进程并输出 `doctor` 自检报告。
+2. 双击运行 **`Install-Gemini-Gravity.command`**（或在终端执行）。脚本会自动安装 `~/.local/bin/gemini-gravity`（及短命令 `ggrav`）、完成 TCC 稳定签名、拉起 `launchd` 常驻守护进程（内置纯本地可视化控制台，可随时执行 `ggrav ui` 或双击 **`Open-Gravity-Console.command`** 查看）并输出 `doctor` 自检报告。
 
 ### 接入 Gemini for macOS（只需两步）
 
@@ -39,11 +39,11 @@ cd gemini-gravity
 | Gemini for macOS 真实痛点 | 直接挂载普通 MCP / 关联文件夹 | 接入 `gemini-gravity` 后 |
 | :--- | :--- | :--- |
 | **macOS 沙盒受限（`status 126`）** | 子进程继承客户端沙盒限制，读写项目或调本地 CLI 频繁报权限错误 | 沙盒内极薄 `stdio` 转发器桥接沙盒外 `launchd` 守护进程；自动使用本机开发证书签名固定标识符，目录授权一次后升级重编译不再反复弹窗 |
-| **~25 秒硬超时断连** | `go test`、前端打包或大仓库 `git` 超过 25 秒直接报错中断 | 快慢车道隔离调度；超过 10 秒自动转后台常驻 PTY，`term_wait` 分段拉取（18s 上限），静默卡住时自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
-| **长对话压缩后 MCP 掉线** | 会话变长触发自动压缩后，自定义 MCP 工具消失，只能被迫重开窗口 | 守护进程同步维护 `/tmp/gemini-gravity-<uid>`（`0700`）内核命名管道副通道，Skill 零弹窗自动接管，原地续接跑了一半的终端会话与 MCP Hub |
-| **本地与远程 MCP 割裂且臃肿** | 挂多个 Node/Python MCP 冷启动慢，且原生不支持远程 HTTP/SSE 网址型 MCP | 直接软链复用 `~/.claude.json`：300+ 本地 `stdio` 与远程 HTTP/SSE 工具 `<1ms` 缓存检索，自动跟随 Mac 系统代理并继承终端环境变量，空闲自动回收 |
-| **改代码安全与回滚** | 整文件盲写易丢代码；挂载「关联文件夹」每轮底部都会弹 24 小时备份灰条 | 无需挂载关联文件夹：`fs_read` 返回 12 位 `file_hash`，`writer_patch` 支持单块/多块（`edits_json`）原子写入并生成快照，`writer_revert` 一键无损回滚 |
-| **终端刷屏撑爆 Token** | ANSI 颜色码、`\r` 进度条与 Python 输出缓冲导致日志乱码或迟迟不吐字 | 2 MB 环形缓冲自动清洗控制码与进度条，默认注入 `PYTHONUNBUFFERED=1` 实时流式输出，全工具强制 16 KB 回包预算封顶 |
+| **~25 秒超时与频繁轮询** | `go test`、前端打包超 25 秒直接报错中断；短窗口轮询白白浪费单轮步数 | `18s` 宽同步窗口（`23s` 慢车道）让绝大多数编译一步跑完；超长任务转后台常驻 PTY，`term_wait`（20–21s）自动透出活跃子进程 `PID / CPU / 内存 / 命令` |
+| **单轮步数墙与 Compact 失忆** | 单轮连续调用 ~25 步易触顶中断；长对话压缩后不仅自定义 MCP 掉线还会丢失进度 | 第 18 步自动注入水位预警，`checkpoint_note` 落盘本地断点账本并在下一轮第 1 步自动恢复记忆，配合 `0700` FIFO 副通道零外部 API Token 接力 |
+| **本地与远程 MCP 割裂且繁琐** | 挂多个 Node/Python MCP 冷启动慢，每次先搜再查 Schema 多耗一步 | 软链复用 `~/.claude.json`：300+ 本地与远程 HTTP/SSE 工具 `<1ms` 秒搜，匹配 `<=5` 个自动内联 `inputSchema`，自动跟随 Mac 系统代理 |
+| **串行读写改测耗尽步数** | 搜索后再读一遍拿指纹、逐个文件修改、改完再单跑测试，十几个步数瞬间耗尽 | `fs_search` 直出指纹，`fs_read` 单步批读 20 文件，`writer_patch` 支持跨文件原子事务（`files_json`）+ 同一步内联 `verify_cmd`（失败自动回滚） |
+| **刷屏日志加速压缩与黑盒状态** | 几百行通过日志与进度条飞速撑爆上下文窗口；后台运行状态缺乏直观面板 | 智能日志脱水自动折叠成功刷屏行（100% 保留告警与失败报错块）；内置 `ggrav ui` 常驻本机回环纯本地实时审计与配置控制台 |
 
 ## 三个立竿见影的高频场景
 
@@ -62,7 +62,7 @@ ggrav call hub_list '{"refresh":true}'
 
 ### 2. 长编译、常驻开发服与网络卡死一眼看穿
 
-10 秒内结束的短命令单轮直接返回；长任务自动升级为后台持久 PTY 会话：
+18 秒内（最高可设 20 秒）结束的编译测试单步直接返回并自动完成刷屏日志脱水；超长任务无缝升级为后台持久 PTY 会话：
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
@@ -109,17 +109,17 @@ flowchart TB
 | 工具名 | 车道 | 权限提示 | 功能说明 |
 | :--- | :--- | :--- | :--- |
 | `fs_tree` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（含 5 秒缓存） |
-| `fs_search` | Slow | 只读 | 高速代码检索（支持 `context_lines` 上下文、智能大小写、隐藏工程目录与字面量自动降级） |
-| `fs_read` | Fast | 只读 | 按行号范围分页读取文件，返回 `file_hash`（内置 10 MiB 大文件与二进制防乱码拦截） |
+| `fs_search` | Slow | 只读 | 高速代码检索（支持 `context_lines`），同时直接输出匹配文件的 `file_hash`，省去额外读取步数 |
+| `fs_read` | Fast | 只读 | 单文件或 `paths_json` 多文件（最多 20 个）单步批量读取并返回 `file_hash` |
 | `git_status_diff` | Fast | 只读 | 查看 `git status --short` 及全局统计（`stat_only`）、单文件（`target`）或 `--cached` Diff |
-| `writer_patch` | Fast | 写入 | 创建文件或校验 `file_hash` 执行单块/多块原子补丁（局部 Diff、CRLF 自适应、快照） |
-| `writer_revert` | Fast | 写入 | 根据 `snapshot_id` 一键无损回滚；省略 `snapshot_id` 时列出最近历史快照 |
-| `term_run` | Slow | 执行 | 在 `120x40` macOS PTY 中执行命令（默认 `PYTHONUNBUFFERED=1`、`PAGER=cat`）；超 10 秒转后台 |
-| `term_wait` | Slow | 只读 | 按 `cursor` 增量拉取终端输出（上限 18 秒；静默超时自动附带活跃子进程诊断快照） |
+| `writer_patch` | Fast/Slow | 写入 | 单文件或跨文件原子事务补丁（`files_json`），支持同一步内跑 `verify_cmd`（失败自动回滚）与保存断点 |
+| `writer_revert` | Fast | 写入 | 按 `snapshot_id` 一键回滚单文件或批量事务；支持保存、查看与清除抗 Compact 失忆的跨轮断点账本 |
+| `term_run` | Slow | 执行 | `120x40` macOS PTY 执行命令（默认同步窗口 18 秒、上限 20 秒），退出自动对刷屏日志做智能脱水 |
+| `term_wait` | Slow | 只读 | 按 `cursor` 增量等待输出（默认 20 秒、上限 21 秒；静默超时附带子进程诊断，退出自动日志脱水） |
 | `term_input` | Fast | 执行 | 向活跃 PTY 发送标准输入、`CTRL_C` 或 `STOP`（按 `-PGID` 整组清理不留孤儿进程） |
-| `hub_list` | Fast | 只读 | `<1ms` 列出或按 `query` 搜索 `mcp.json` 中缓存的本地 `stdio` 与远程 HTTP/SSE 工具 |
+| `hub_list` | Fast | 只读 | `<1ms` 搜索本地 `stdio` 与远程 HTTP/SSE 工具；匹配 `<=5` 个工具时自动内联 `inputSchema` |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
-| `hub_call` | Slow | 执行 | 调用下游本地 `stdio` 或远程 HTTP/SSE 工具（懒连接、会话过期自愈、系统代理与脱敏诊断） |
+| `hub_call` | Slow | 执行 | 调用下游本地或远程 MCP 工具（入参校验失败时自动附带缓存的 `inputSchema`，省去反查步数） |
 
 ## 免重启热加载配置与 CLI
 
@@ -143,6 +143,8 @@ flowchart TB
 常用 CLI 子命令（`~/.local/bin/ggrav` 或沙盒降级入口 `/tmp/gemini-gravity-$(id -u)/ggrav`）：
 
 ```bash
+ggrav ui                                       # 打开 127.0.0.1 常驻本地可视化实时日志与配置控制台
+ggrav logs -f                                  # 终端实时追踪工具调用流、耗时与批处理节省步数
 ggrav doctor                                   # 一键自检 Socket、FIFO 副通道、白名单目录与下游 MCP 状态
 ggrav status                                   # 查看守护进程版本、运行时长、活跃 PTY 与运行中 MCP 数
 ggrav tools                                    # 列出全部 12 个内置工具说明

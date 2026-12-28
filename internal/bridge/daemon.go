@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,7 +30,12 @@ type Router struct {
 	fsProv    *fs.Provider
 	ptyProv   *pty.Provider
 	hubProv   *mcphub.Provider
+	tracker   *StepTracker
 	startedAt time.Time
+
+	uiMu      sync.RWMutex
+	uiURL     string
+	uiTokenFn func(rotate bool) (string, error)
 
 	cfgMu      sync.Mutex
 	cfgModTime time.Time
@@ -46,6 +55,8 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 	ptyProv := pty.NewProvider(guard, paths.PTYLogsDir)
 	hubProv := mcphub.NewProvider(guard, mcpCfg, paths.MCPCacheFile)
 	hubProv.SetConfigFile(paths.MCPConfigFile)
+	tracker := NewStepTracker(paths.CheckpointFile)
+	fsProv.SetCheckpointStore(tracker)
 
 	r := &Router{
 		paths:     paths,
@@ -53,6 +64,7 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 		fsProv:    fsProv,
 		ptyProv:   ptyProv,
 		hubProv:   hubProv,
+		tracker:   tracker,
 		startedAt: time.Now().UTC(),
 		providers: make(map[string]protocol.ToolProvider),
 		lanes:     make(map[string]protocol.Lane),
@@ -82,12 +94,8 @@ func (r *Router) maybeAutoReloadConfig() {
 	if unchanged {
 		return
 	}
-	data, err := os.ReadFile(r.paths.ConfigFile)
+	cfg, err := config.ReadConfigReadOnly(r.paths)
 	if err != nil {
-		return
-	}
-	cfg := config.DefaultConfig()
-	if err := json.Unmarshal(data, cfg); err != nil {
 		return
 	}
 	r.cfgMu.Lock()
@@ -110,6 +118,193 @@ func (r *Router) RegisterProvider(p protocol.ToolProvider) {
 		}
 		r.lanes[spec.Name] = lane
 	}
+}
+
+func (r *Router) SetUIEndpoint(url string) {
+	r.uiMu.Lock()
+	r.uiURL = url
+	r.uiMu.Unlock()
+}
+
+func (r *Router) SetUIAccess(url string, tokenFn func(rotate bool) (string, error)) {
+	r.uiMu.Lock()
+	r.uiURL = url
+	r.uiTokenFn = tokenFn
+	r.uiMu.Unlock()
+}
+
+func (r *Router) OpenResidentUI(params map[string]any) (map[string]any, error) {
+	r.uiMu.RLock()
+	uiURL := r.uiURL
+	tokFn := r.uiTokenFn
+	r.uiMu.RUnlock()
+	if uiURL == "" || tokFn == nil {
+		return nil, fmt.Errorf("resident UI is not active in daemon")
+	}
+	rotate, _ := params["rotate"].(bool)
+	openBrowser, _ := params["open"].(bool)
+	tok, err := tokFn(rotate)
+	if err != nil {
+		return nil, err
+	}
+	consoleURL := fmt.Sprintf("%s/?token=%s", uiURL, tok)
+	if openBrowser {
+		_ = exec.Command("/usr/bin/open", consoleURL).Start()
+	}
+	return map[string]any{
+		"ui_url":      uiURL,
+		"console_url": consoleURL,
+		"token":       tok,
+	}, nil
+}
+
+func (r *Router) ListMCPServers() (map[string]any, error) {
+	mc, err := config.LoadOrInitMCPConfig(r.paths)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(mc.MCPServers))
+	for k := range mc.MCPServers {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	items := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		sc := mc.MCPServers[name]
+		kind := "stdio"
+		target := strings.TrimSpace(sc.Command + " " + strings.Join(sc.Args, " "))
+		if sc.IsRemoteHTTP() {
+			if strings.EqualFold(strings.TrimSpace(sc.Type), "sse") {
+				kind = "remote-sse"
+			} else {
+				kind = "remote-http"
+			}
+			target = sc.EffectiveURL()
+		}
+		items = append(items, map[string]any{
+			"name":     name,
+			"kind":     kind,
+			"target":   policy.SanitizeText(target),
+			"disabled": sc.Disabled,
+		})
+	}
+	return map[string]any{"servers": items}, nil
+}
+
+// MutateMCPServer safely updates mcpServers in-place while resolving symlinks (e.g. ~/.claude.json)
+// and preserving 100% of sibling non-mcpServers keys and existing secrets.
+func (r *Router) MutateMCPServer(params map[string]any) (map[string]any, error) {
+	action, _ := params["action"].(string)
+	name, _ := params["name"].(string)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("server name is required")
+	}
+
+	targetFile := r.paths.MCPConfigFile
+	if realTarget, err := filepath.EvalSymlinks(targetFile); err == nil && realTarget != "" {
+		targetFile = realTarget
+	}
+
+	rootDoc := map[string]any{}
+	if raw, err := os.ReadFile(targetFile); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		if err := json.Unmarshal(raw, &rootDoc); err != nil {
+			return nil, fmt.Errorf("parse %s failed: %w", targetFile, err)
+		}
+	}
+	serversMap, _ := rootDoc["mcpServers"].(map[string]any)
+	if serversMap == nil {
+		serversMap = map[string]any{}
+	}
+
+	switch action {
+	case "toggle":
+		entry, ok := serversMap[name].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("unknown MCP server %q", name)
+		}
+		disabled, _ := params["disabled"].(bool)
+		if disabled {
+			entry["disabled"] = true
+		} else {
+			delete(entry, "disabled")
+		}
+		serversMap[name] = entry
+	case "delete":
+		delete(serversMap, name)
+	case "upsert":
+		entry, _ := serversMap[name].(map[string]any)
+		if entry == nil {
+			entry = map[string]any{}
+		}
+		kind, _ := params["kind"].(string)
+		if kind == "http" || kind == "sse" {
+			urlStr, _ := params["url"].(string)
+			urlStr = strings.TrimSpace(urlStr)
+			if urlStr == "" {
+				return nil, fmt.Errorf("url is required for remote %s MCP server", kind)
+			}
+			entry["type"] = kind
+			entry["url"] = urlStr
+			delete(entry, "command")
+			delete(entry, "args")
+		} else {
+			cmdStr, _ := params["command"].(string)
+			cmdStr = strings.TrimSpace(cmdStr)
+			if cmdStr == "" {
+				return nil, fmt.Errorf("command is required for stdio MCP server")
+			}
+			entry["command"] = cmdStr
+			if rawArgs, ok := params["args"].([]any); ok {
+				cleanArgs := make([]string, 0, len(rawArgs))
+				for _, a := range rawArgs {
+					if as, ok := a.(string); ok && strings.TrimSpace(as) != "" {
+						cleanArgs = append(cleanArgs, strings.TrimSpace(as))
+					}
+				}
+				entry["args"] = cleanArgs
+			}
+			delete(entry, "url")
+			delete(entry, "serverUrl")
+			delete(entry, "type")
+		}
+		serversMap[name] = entry
+	default:
+		return nil, fmt.Errorf("unsupported mcp action %q", action)
+	}
+	rootDoc["mcpServers"] = serversMap
+
+	perm := os.FileMode(0o600)
+	if fi, stErr := os.Stat(targetFile); stErr == nil {
+		perm = fi.Mode().Perm()
+	}
+	if err := os.MkdirAll(filepath.Dir(targetFile), 0o700); err != nil {
+		return nil, err
+	}
+	outBytes, err := json.MarshalIndent(rootDoc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	tmp := targetFile + ".ggrav.tmp"
+	if err := os.WriteFile(tmp, append(outBytes, '\n'), perm); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, targetFile); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	_ = r.Reload()
+	return r.ListMCPServers()
+}
+
+func (r *Router) UIEndpoint() string {
+	r.uiMu.RLock()
+	defer r.uiMu.RUnlock()
+	return r.uiURL
+}
+
+func (r *Router) Tracker() *StepTracker {
+	return r.tracker
 }
 
 func (r *Router) ListTools() []protocol.ToolSpec {
@@ -137,8 +332,17 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 	}
 
 	cfg := r.guard.Config()
-	if (name == "hub_list" && args["refresh"] == true) || name == "hub_schema" {
+	hasVerifyCmd := false
+	if vc, ok := args["verify_cmd"].(string); ok && strings.TrimSpace(vc) != "" {
+		hasVerifyCmd = true
+	}
+	if (name == "hub_list" && args["refresh"] == true) || name == "hub_schema" || (name == "writer_patch" && hasVerifyCmd) {
 		lane = protocol.LaneSlow
+	}
+	isInternalUI := IsInternalUIContext(parentCtx)
+	turnNum, stepNum := 0, 0
+	if !isInternalUI {
+		turnNum, stepNum = r.tracker.BeginStep(cfg.TurnGapSec)
 	}
 	sem := r.slowSem
 	timeout := time.Duration(cfg.SlowTimeoutMS) * time.Millisecond
@@ -167,7 +371,10 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 	res, err := prov.Call(ctx, name, args)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
-		r.guard.Audit(name, args, "error", latency, err.Error())
+		if !isInternalUI {
+			_, _, _ = r.tracker.FinishStep(turnNum, stepNum, cfg.StepWarnThreshold, 0)
+			r.guard.Audit(name, args, "error", latency, err.Error())
+		}
 		return protocol.ErrorResult(err.Error())
 	}
 	if res == nil {
@@ -202,7 +409,37 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 			errMsg = res.Content[0].Text
 		}
 	}
-	r.guard.Audit(name, args, status, latency, errMsg)
+	stepsSaved := 0
+	if res.Meta != nil {
+		switch v := res.Meta["steps_saved"].(type) {
+		case int:
+			stepsSaved = v
+		case float64:
+			stepsSaved = int(v)
+		}
+	}
+	if !isInternalUI {
+		_, isClearCP := args["clear_checkpoint"].(bool)
+		prependCP, appendWarn, warned := r.tracker.FinishStep(turnNum, stepNum, cfg.StepWarnThreshold, stepsSaved)
+		if isClearCP {
+			prependCP = ""
+		}
+		if len(res.Content) > 0 && res.Content[0].Type == "text" {
+			if prependCP != "" {
+				res.Content[0].Text = prependCP + res.Content[0].Text
+				res.Meta["checkpoint_injected"] = true
+			}
+			if appendWarn != "" {
+				res.Content[0].Text += appendWarn
+			}
+		}
+		res.Meta["turn_number"] = turnNum
+		res.Meta["turn_step"] = stepNum
+		if warned {
+			res.Meta["step_warning"] = true
+		}
+		r.guard.AuditWithSteps(name, args, status, latency, errMsg, stepsSaved)
+	}
 	return res
 }
 
@@ -227,7 +464,8 @@ func (r *Router) Reload() error {
 
 func (r *Router) Status() map[string]any {
 	r.maybeAutoReloadConfig()
-	return map[string]any{
+	cfg := r.guard.Config()
+	st := map[string]any{
 		"status":              "running",
 		"version":             protocol.Version,
 		"pid":                 os.Getpid(),
@@ -237,8 +475,141 @@ func (r *Router) Status() map[string]any {
 		"tools_count":         len(r.ListTools()),
 		"active_pty_sessions": r.ptyProv.ActiveSessionCount(),
 		"mcp_hub":             r.hubProv.StatusSummary(),
-		"allowed_roots":       r.guard.Config().AllowedRoots,
+		"allowed_roots":       cfg.AllowedRoots,
+		"step_budget":         r.tracker.SnapshotStats(cfg.StepWarnThreshold),
 	}
+	if uiURL := r.UIEndpoint(); uiURL != "" {
+		st["ui_url"] = uiURL
+	}
+	return st
+}
+
+func (r *Router) ReadAuditLogs(params map[string]any) (map[string]any, error) {
+	auditPath := r.paths.AuditLogFile
+	fi, err := os.Stat(auditPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[string]any{"entries": []map[string]any{}, "next_offset": int64(0)}, nil
+		}
+		return nil, err
+	}
+	fileSize := fi.Size()
+
+	if rawOff, hasOff := params["offset"]; hasOff && rawOff != nil {
+		var off int64
+		switch v := rawOff.(type) {
+		case float64:
+			off = int64(v)
+		case int64:
+			off = v
+		case int:
+			off = int64(v)
+		}
+		if off > fileSize || off < 0 {
+			off = 0
+		}
+		if off == fileSize {
+			return map[string]any{"entries": []map[string]any{}, "next_offset": fileSize}, nil
+		}
+		f, err := os.Open(auditPath)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			return nil, err
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
+		entries := make([]map[string]any, 0, 16)
+		for sc.Scan() {
+			ln := strings.TrimSpace(sc.Text())
+			if ln == "" || ln[0] != '{' {
+				continue
+			}
+			var obj map[string]any
+			if json.Unmarshal([]byte(ln), &obj) == nil {
+				entries = append(entries, obj)
+			}
+		}
+		nextOff := fileSize
+		if pos, pErr := f.Seek(0, io.SeekCurrent); pErr == nil {
+			nextOff = pos
+		}
+		return map[string]any{"entries": entries, "next_offset": nextOff}, nil
+	}
+
+	limit := 50
+	if rawLim, ok := params["limit"].(float64); ok && int(rawLim) > 0 && int(rawLim) <= 1000 {
+		limit = int(rawLim)
+	}
+	f, err := os.Open(auditPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fileSize > 512*1024 {
+		_, _ = f.Seek(fileSize-512*1024, io.SeekStart)
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	var all []map[string]any
+	for sc.Scan() {
+		ln := strings.TrimSpace(sc.Text())
+		if ln == "" || ln[0] != '{' {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(ln), &obj) == nil {
+			all = append(all, obj)
+		}
+	}
+	if len(all) > limit {
+		all = all[len(all)-limit:]
+	}
+	if all == nil {
+		all = []map[string]any{}
+	}
+	return map[string]any{"entries": all, "next_offset": fileSize}, nil
+}
+
+func (r *Router) SetAllowedRoots(params map[string]any) (map[string]any, error) {
+	rawList, _ := params["allowed_roots"].([]any)
+	cleaned := make([]string, 0, len(rawList))
+	seen := make(map[string]bool)
+	for _, item := range rawList {
+		s, _ := item.(string)
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		cleaned = append(cleaned, s)
+	}
+	if len(cleaned) == 0 {
+		return nil, fmt.Errorf("at least one allowed_root is required")
+	}
+	cfg, err := config.LoadOrInitConfig(r.paths)
+	if err != nil {
+		return nil, err
+	}
+	cfg.AllowedRoots = cleaned
+	rawCfg, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(r.paths.ConfigFile), 0o700); err != nil {
+		return nil, err
+	}
+	tmp := r.paths.ConfigFile + ".tmp"
+	if err := os.WriteFile(tmp, append(rawCfg, '\n'), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmp, r.paths.ConfigFile); err != nil {
+		return nil, err
+	}
+	_ = r.Reload()
+	return map[string]any{"allowed_roots": cleaned}, nil
 }
 
 func (r *Router) Shutdown() {
@@ -348,29 +719,78 @@ func (d *Daemon) handleConn(ctx context.Context, conn net.Conn) {
 	wg.Wait()
 }
 
-func (d *Daemon) dispatch(ctx context.Context, req protocol.RPCRequest) protocol.RPCResponse {
+// DispatchRPC handles control and MCP tool RPC methods directly on Router (used by both Daemon and embedded UI).
+func (r *Router) DispatchRPC(ctx context.Context, req protocol.RPCRequest) protocol.RPCResponse {
 	switch req.Method {
 	case "ping":
 		return protocol.RPCResponse{ID: req.ID, Result: map[string]any{"pong": true}}
 	case "status":
-		return protocol.RPCResponse{ID: req.ID, Result: d.router.Status()}
+		return protocol.RPCResponse{ID: req.ID, Result: r.Status()}
 	case "reload":
-		if err := d.router.Reload(); err != nil {
+		if err := r.Reload(); err != nil {
 			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
 		}
 		return protocol.RPCResponse{ID: req.ID, Result: map[string]any{"reloaded": true}}
+	case "logs":
+		res, err := r.ReadAuditLogs(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "roots/set":
+		res, err := r.SetAllowedRoots(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "ui/open":
+		res, err := r.OpenResidentUI(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "mcp/list":
+		res, err := r.ListMCPServers()
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "mcp/mutate":
+		res, err := r.MutateMCPServer(req.Params)
+		if err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: res}
+	case "checkpoint/get":
+		return protocol.RPCResponse{ID: req.ID, Result: r.tracker.SnapshotStats(r.guard.Config().StepWarnThreshold)}
+	case "checkpoint/clear":
+		if err := r.tracker.ClearCheckpoint(); err != nil {
+			return protocol.RPCResponse{ID: req.ID, Error: err.Error()}
+		}
+		return protocol.RPCResponse{ID: req.ID, Result: map[string]any{"cleared": true}}
+	case "turn/reset":
+		r.tracker.ResetTurn()
+		return protocol.RPCResponse{ID: req.ID, Result: r.tracker.SnapshotStats(r.guard.Config().StepWarnThreshold)}
 	case "tools/list":
-		return protocol.RPCResponse{ID: req.ID, Result: d.router.ListTools()}
+		return protocol.RPCResponse{ID: req.ID, Result: r.ListTools()}
 	case "tools/call":
 		name, _ := req.Params["name"].(string)
 		args, _ := req.Params["arguments"].(map[string]any)
+		callCtx := ctx
+		if internalUI, _ := req.Params["internal_ui"].(bool); internalUI {
+			callCtx = WithInternalUIContext(callCtx)
+		}
 		var override time.Duration
 		if tms, ok := req.Params["timeout_ms"].(float64); ok && tms > 0 {
 			override = time.Duration(int64(tms)) * time.Millisecond
 		}
-		res := d.router.CallToolWithTimeout(ctx, name, args, override)
+		res := r.CallToolWithTimeout(callCtx, name, args, override)
 		return protocol.RPCResponse{ID: req.ID, Result: res}
 	default:
 		return protocol.RPCResponse{ID: req.ID, Error: fmt.Sprintf("unknown method: %s", req.Method)}
 	}
+}
+
+func (d *Daemon) dispatch(ctx context.Context, req protocol.RPCRequest) protocol.RPCResponse {
+	return d.router.DispatchRPC(ctx, req)
 }

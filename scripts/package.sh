@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-v0.2.0}"
+VERSION="${1:-v0.3.0}"
 SEMVER="${VERSION#v}"
 DIST_DIR="${REPO_DIR}/dist"
 
@@ -96,6 +96,13 @@ echo "  Name:    gemini-gravity"
 echo "  Command: ${BIN_PATH} --transport stdio"
 EOF
   chmod +x "${stage_dir}/Install-Gemini-Gravity.command"
+
+  cat > "${stage_dir}/Open-Gravity-Console.command" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+"${HOME}/.local/bin/gemini-gravity" ui
+EOF
+  chmod +x "${stage_dir}/Open-Gravity-Console.command"
 
   cp "${REPO_DIR}/scripts/uninstall.sh" "${stage_dir}/Uninstall-Gemini-Gravity.command"
   chmod +x "${stage_dir}/Uninstall-Gemini-Gravity.command"

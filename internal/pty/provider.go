@@ -127,7 +127,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
 			Name:        "term_run",
-			Description: "Run a shell command in a persistent macOS PTY. Returns immediately when finished within sync_wait_sec (default 10s); longer commands or background=true auto-promote to an async session with session_id and cursor.",
+			Description: "Run a shell command in a persistent macOS PTY. Returns immediately when finished within sync_wait_sec (default 18s, max 20s); longer commands or background=true auto-promote to an async session with session_id and cursor. Boilerplate logs are smartly dehydrated on exit unless raw_output=true.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: false},
 			InputSchema: map[string]any{
@@ -136,14 +136,15 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 					"command":       map[string]any{"type": "string", "description": "Shell command to execute"},
 					"cwd":           map[string]any{"type": "string", "description": "Working directory inside allowed_roots"},
 					"background":    map[string]any{"type": "boolean", "description": "Start immediately in background (e.g. dev server)"},
-					"sync_wait_sec": map[string]any{"type": "integer", "description": "Seconds to wait before promoting to async (default 10, max 16)"},
+					"sync_wait_sec": map[string]any{"type": "integer", "description": "Seconds to wait before promoting to async (default 18, max 20)"},
+					"raw_output":    map[string]any{"type": "boolean", "description": "Disable smart boilerplate dehydration on exit (default false)"},
 				},
 				"required": []string{"command", "cwd"},
 			},
 		},
 		{
 			Name:        "term_wait",
-			Description: "Poll or wait (up to 18s) for incremental output or completion of an active PTY session without hitting Gemini's 25s timeout. Includes an active subprocess diagnostic hint on silent timeouts.",
+			Description: "Poll or wait (default 20s, max 21s) for incremental output or completion of an active PTY session without hitting Gemini's 25s timeout. Includes an active subprocess diagnostic hint on silent timeouts.",
 			Lane:        protocol.LaneSlow,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -151,7 +152,8 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 				"properties": map[string]any{
 					"session_id":   map[string]any{"type": "string", "description": "Session ID from term_run (omit to list active sessions)"},
 					"cursor":       map[string]any{"type": "integer", "description": "Byte cursor from previous call"},
-					"wait_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait for new output/exit (default 15, max 18)"},
+					"wait_seconds": map[string]any{"type": "integer", "description": "Max seconds to wait for new output/exit (default 20, max 21)"},
+					"raw_output":   map[string]any{"type": "boolean", "description": "Disable smart boilerplate dehydration when session exits (default false)"},
 				},
 			},
 		},
@@ -366,16 +368,17 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 	}
 
 	background, _ := args["background"].(bool)
+	rawOutput, _ := args["raw_output"].(bool)
 	cfg := p.guard.Config()
 	waitSec := cfg.SyncExecMS / 1000
 	if waitSec <= 0 {
-		waitSec = 10
+		waitSec = 18
 	}
 	if v, ok := args["sync_wait_sec"].(float64); ok && int(v) > 0 {
 		waitSec = int(v)
 	}
-	if waitSec > 16 {
-		waitSec = 16
+	if waitSec > 20 {
+		waitSec = 20
 	}
 
 	sess, err := p.startSession(command, cwd)
@@ -413,16 +416,23 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 	chunk, cursor := sess.ring.ReadFrom(0)
 	cleaned := cleanTerminalOutput(string(chunk))
 	status, exitCode := sess.state()
-	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, cursor)
-	if status == "running" {
-		header += "(promoted to async background PTY — call term_wait with session_id and cursor to continue)\n"
-	}
-	return protocol.TextResult(header+cleaned, map[string]any{
+	meta := map[string]any{
 		"session_id": sess.ID,
 		"status":     status,
 		"exit_code":  exitCode,
 		"cursor":     cursor,
-	}), nil
+	}
+	if status == "exited" && !rawOutput {
+		if dehydrated, omitted := policy.DehydrateCommandOutput(cleaned, exitCode); omitted > 0 {
+			cleaned = dehydrated
+			meta["dehydrated_lines"] = omitted
+		}
+	}
+	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, cursor)
+	if status == "running" {
+		header += "(promoted to async background PTY — call term_wait with session_id and cursor to continue)\n"
+	}
+	return protocol.TextResult(header+cleaned, meta), nil
 }
 
 func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
@@ -441,12 +451,13 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 	if v, ok := args["cursor"].(float64); ok && v > 0 {
 		cursor = int64(v)
 	}
-	waitSec := 15
+	rawOutput, _ := args["raw_output"].(bool)
+	waitSec := 20
 	if v, ok := args["wait_seconds"].(float64); ok && int(v) >= 0 {
 		waitSec = int(v)
 	}
-	if waitSec > 18 {
-		waitSec = 18
+	if waitSec > 21 {
+		waitSec = 21
 	}
 
 	chunk, nextCursor := sess.ring.ReadFrom(cursor)
@@ -469,13 +480,19 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 	}
 
 	cleaned := cleanTerminalOutput(string(chunk))
-	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, nextCursor)
 	meta := map[string]any{
 		"session_id": sess.ID,
 		"status":     status,
 		"exit_code":  exitCode,
 		"cursor":     nextCursor,
 	}
+	if status == "exited" && !rawOutput {
+		if dehydrated, omitted := policy.DehydrateCommandOutput(cleaned, exitCode); omitted > 0 {
+			cleaned = dehydrated
+			meta["dehydrated_lines"] = omitted
+		}
+	}
+	header := fmt.Sprintf("session_id: %s | status: %s | exit_code: %d | cursor: %d\n", sess.ID, status, exitCode, nextCursor)
 	if timedOut && len(chunk) == 0 && status == "running" {
 		if diag := inspectActiveProcess(ctx, sess); diag != "" {
 			header += fmt.Sprintf("(no new output after %ds — active: %s)\n", waitSec, diag)

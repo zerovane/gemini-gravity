@@ -25,7 +25,7 @@ cd gemini-gravity
 ### Option 2: Prebuilt Release Bundle (No Go Required)
 
 1. Download `gemini-gravity-<version>-darwin-arm64.tar.gz` (Apple Silicon) or `amd64` (Intel) from **[Releases](../../releases/latest)** and extract it.
-2. Double-click **`Install-Gemini-Gravity.command`** (or run it in Terminal). It installs `~/.local/bin/gemini-gravity` (`ggrav`), signs the binary for stable macOS TCC permissions, starts the `launchd` daemon, and runs `ggrav doctor`.
+2. Double-click **`Install-Gemini-Gravity.command`** (or run it in Terminal). It installs `~/.local/bin/gemini-gravity` (`ggrav`), signs the binary for stable macOS TCC permissions, starts the `launchd` daemon (with the resident local console — double-click **`Open-Gravity-Console.command`** or run `ggrav ui` anytime), and runs `ggrav doctor`.
 
 ### Connect to Gemini for macOS
 
@@ -39,11 +39,11 @@ cd gemini-gravity
 | Real Pain in Gemini for macOS | Raw Local MCP / Connected Folders | With `gemini-gravity` |
 | :--- | :--- | :--- |
 | **macOS Sandbox (`status 126`)** | Child MCP processes inherit App Sandbox restrictions and fail on developer paths | Thin sandbox-safe `stdio` shim bridges to a user-owned `launchd` daemon; TCC-stable code signing remembers `~/Documents` access across upgrades |
-| **~25s Hard Tool Timeout** | `go test`, `npm run build`, or slow `git` calls get severed mid-flight | Fast/Slow lane scheduler auto-promotes commands `>10s` to persistent background PTYs; `term_wait` streams output and diagnoses silent hangs |
-| **Long-Chat Compaction Drops MCP** | After context compaction, custom MCP tools disappear until you open a new chat | Automatic `/tmp/gemini-gravity-<uid>` (`0700`) kernel FIFO secondary bridge continues active PTY sessions & MCP Hub calls with zero popups |
-| **Local & Remote MCP Sprawl** | Mounting 7–10 `stdio` MCPs cold-spawns runtimes; remote HTTP/SSE MCPs aren't supported natively | Point `~/.gemini-gravity/mcp.json` at your existing `~/.claude.json`: `<1ms` cached search across 300+ local & remote HTTP/SSE tools, macOS system proxy & shell `${VAR}` auto-inheritance, idle eviction |
-| **File Edits & Rollbacks** | Full-file overwrites or per-turn Connected Folder backup banners | `fs_read` issues a 12-char `file_hash`; `writer_patch` applies atomic single or multi-hunk (`edits_json`) edits with instant `writer_revert` snapshots |
-| **Noisy Logs & Silent Hangs** | ANSI color codes, `\r` progress bars, and buffered Python stdout flood or stall context | 2 MB ring buffer strips ANSI/`\r`, injects `PYTHONUNBUFFERED=1`, caps responses at 16 KB, and surfaces sanitized 4 KB `stderr` tails on MCP crashes |
+| **~25s Hard Tool Timeout** | `go test`, `npm run build`, or slow `git` calls get severed mid-flight | `18s` sync PTY window (`23s` slow lane) finishes most builds in 1 step; longer runs auto-promote to persistent PTYs (`21s` `term_wait` + live leaf PID) |
+| **Turn Step Wall & Compaction Amnesia** | Hitting ~25–30 steps aborts a turn; compaction drops custom MCPs & mid-task progress | Step-18 watermark warning + local `checkpoint.json` auto-injected on Step 1 of the next turn + `0700` FIFO bridge (zero external API tokens) |
+| **Local & Remote MCP Sprawl** | Mounting 7–10 `stdio` MCPs cold-spawns runtimes; remote HTTP/SSE MCPs aren't supported natively | Symlink `~/.claude.json`: `<1ms` search across 300+ local/remote tools, auto-inlined `inputSchema` when `<=5` match, macOS system proxy & idle eviction |
+| **Serial Edits & Rollbacks** | Per-file reads/edits burn 10+ steps; full-file overwrites risk losing code | `fs_search` emits inline `file_hash`, `fs_read` batches 20 files, and `writer_patch` runs transactional `files_json` + inline `verify_cmd` (`rollback_on_fail`) |
+| **Noisy Logs & Black-Box State** | Passing test boilerplate & ANSI/`\r` progress bars flood context and trigger early compaction | Smart log dehydration folds passing boilerplate (keeping 100% of warnings & error hunks) + resident local console (`ggrav ui`) |
 
 ## Three Workflows That Change Daily Use
 
@@ -62,7 +62,7 @@ ggrav call hub_list '{"refresh":true}'
 
 ### 2. Run Long Builds, Dev Servers & Slow Network Tasks Past the 25s Wall
 
-Commands that finish within 10 seconds return synchronously in one turn. Longer builds, test suites, or dev servers seamlessly promote to stateful background PTY sessions:
+Commands that finish within 18 seconds (configurable up to 20s) return synchronously in one step with passing boilerplate smartly dehydrated. Longer builds, test suites, or dev servers seamlessly promote to stateful background PTY sessions:
 
 ```text
 session_id: pty_4 | status: running | exit_code: 0 | cursor: 1420
@@ -113,17 +113,17 @@ Dumping dozens of deeply nested schemas into an LLM context degrades tool-select
 | Tool | Lane | Hint | Purpose |
 | :--- | :--- | :--- | :--- |
 | `fs_tree` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build folders (5s cache) |
-| `fs_search` | Slow | `readOnly` | Ripgrep search (`context_lines`, smart-case, hidden configs, literal fallback) + pure-Go fallback |
-| `fs_read` | Fast | `readOnly` | 1-indexed line-range reader returning numbered lines and `file_hash` (10 MiB & binary guards) |
+| `fs_search` | Slow | `readOnly` | Ripgrep search (`context_lines`, smart-case, hidden configs) returning inline `file_hash` per matched file |
+| `fs_read` | Fast | `readOnly` | Single-file or multi-file batch (`paths_json`, up to 20 files) reader returning `file_hash` in 1 step |
 | `git_status_diff` | Fast | `readOnly` | Concise `git status --short` plus working-tree, `--cached`, `stat_only`, or single-file `target` diff |
-| `writer_patch` | Fast | Write | Atomic create or single/multi-hunk (`edits_json`) patch with localized Myers diff, CRLF guard + snapshot |
-| `writer_revert` | Fast | Write | Instant rollback by `snapshot_id`, or omit `snapshot_id` to list recent snapshots |
-| `term_run` | Slow | Exec | Run commands in a `120x40` macOS PTY (`PYTHONUNBUFFERED=1`, `PAGER=cat`); auto-promotes after 10s |
-| `term_wait` | Slow | `readOnly` | Incremental `cursor` polling (up to 18s) with active subprocess diagnostics on silent timeouts |
+| `writer_patch` | Fast/Slow | Write | Atomic single/multi-file (`files_json`) patch + optional inline `verify_cmd` (`rollback_on_fail`) & `checkpoint_note` |
+| `writer_revert` | Fast | Write | Instant single/batch rollback by `snapshot_id`, or save/inspect/clear compaction-proof task checkpoints |
+| `term_run` | Slow | Exec | `120x40` macOS PTY (`18s` default / `20s` max sync window) with smart boilerplate log dehydration |
+| `term_wait` | Slow | `readOnly` | Incremental `cursor` polling (up to `21s`) with active subprocess diagnostics & exit log dehydration |
 | `term_input` | Fast | Exec | Send stdin text, `CTRL_C`, or `STOP` (terminates full `-PGID` process tree) |
-| `hub_list` | Fast | `readOnly` | Browse or `query`-search downstream local `stdio` & remote HTTP/SSE MCP tools in `<1ms` |
+| `hub_list` | Fast | `readOnly` | `<1ms` search across local `stdio` & remote HTTP/SSE MCP tools; auto-inlines `inputSchema` when `<=5` match |
 | `hub_schema` | Fast | `readOnly` | Fetch full JSON input schema on demand for a single `server.tool` |
-| `hub_call` | Slow | Exec | Invoke downstream local `stdio` or remote HTTP/SSE MCP tools (lazy connect, session self-heal, idle eviction) |
+| `hub_call` | Slow | Exec | Invoke downstream local `stdio` or remote HTTP/SSE MCP tools (auto-attaches cached `inputSchema` on arg errors) |
 
 ## Zero-Restart Configuration & CLI
 
@@ -147,6 +147,8 @@ All runtime state lives under `~/.gemini-gravity/` (`0700`). Both **`config.json
 Handy CLI commands (`~/.local/bin/ggrav` or `/tmp/gemini-gravity-$(id -u)/ggrav`):
 
 ```bash
+ggrav ui                                       # Open 127.0.0.1 resident local live call & config console
+ggrav logs -f                                  # Stream real-time sanitized tool calls & batch step savings
 ggrav doctor                                   # Health check for socket, FIFO bridge, roots & hub
 ggrav status                                   # Live daemon uptime, active PTYs & running MCP count
 ggrav tools                                    # List all 12 built-in tools

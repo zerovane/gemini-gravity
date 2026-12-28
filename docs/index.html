@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>gemini-gravity — Give Gemini for macOS Real Local Gravity</title>
-  <meta name="description" content="Zero-dependency Go host-bridge & local/remote MCP Hub for Gemini on macOS: SHA-256 atomic file patching, persistent PTY sessions past the 25s timeout, sub-millisecond 300+ MCP tool search, and compaction-proof dual bridge.">
+  <meta name="description" content="Zero-dependency Go host-bridge & local/remote MCP Hub for Gemini on macOS (v0.3.0): multi-file atomic patching with inline verify_cmd, 18-21s persistent PTYs with smart log dehydration, 2-step inline-schema MCP Hub, turn-step watermark & compaction-proof checkpoints, and resident local console.">
   <style>
     :root {
       /* Crisp Daylight Light Palette (Linear / Raycast Light inspired) */
@@ -1375,7 +1375,7 @@
           </svg>
         </span>
         <span>gemini-gravity</span>
-        <span class="version-pill">v0.2.0</span>
+        <span class="version-pill">v0.3.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1414,7 +1414,7 @@
         </h1>
 
         <p class="hero-sub" data-i18n="heroSub">
-          一个 ~7 MB 静态 Go 二进制 + launchd 宿主守护进程，一次性打通 macOS 沙盒拦截、25 秒工具硬超时、长对话上下文压缩掉线、本地与远程 HTTP/SSE MCP 聚合以及 SHA-256 原子补丁回滚。
+          一个 ~7 MB 静态 Go 二进制 + launchd 常驻宿主引擎（零外部 API Token 消耗），一次性打通 macOS 沙盒拦截、单步批量读写与补丁内联测试回滚、18–21 秒持久化真终端与日志智能脱水、步数水位预警与跨轮断点防失忆，以及常驻本机可视化控制台。
         </p>
 
         <div class="metrics-row">
@@ -1441,7 +1441,7 @@
           <div class="install-header">
             <div class="install-tabs" role="tablist">
               <button type="button" class="install-tab active" data-install="source" data-i18n="tabSource">源码一键安装 (Go 1.23+)</button>
-              <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.2.0)</button>
+              <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.3.0)</button>
               <button type="button" class="install-tab" data-install="connect" data-i18n="tabConnect">接入客户端 &amp; 复用 Claude MCP</button>
             </div>
             <div class="arch-group" id="arch-switcher">
@@ -1479,22 +1479,22 @@
           <div class="cap-item">
             <span class="cap-icon green" aria-hidden="true">⚡</span>
             <div>
-              <div class="cap-title" data-i18n="cap2T">本地 + 远程 MCP 总机</div>
-              <div class="cap-sub" data-i18n="cap2D">软链复用 ~/.claude.json，自动接管系统代理</div>
+              <div class="cap-title" data-i18n="cap2T">2 步直达 MCP 总机</div>
+              <div class="cap-sub" data-i18n="cap2D">复用 ~/.claude.json，&lt;=5 匹配自动内联 Schema</div>
             </div>
           </div>
           <div class="cap-item">
             <span class="cap-icon amber" aria-hidden="true">▸_</span>
             <div>
-              <div class="cap-title" data-i18n="cap3T">跨 25s 持久化真终端</div>
-              <div class="cap-sub" data-i18n="cap3D">10s 无感转后台 PTY，实时透视活跃子进程 PID</div>
+              <div class="cap-title" data-i18n="cap3T">18–21s 真终端 &amp; 智能脱水</div>
+              <div class="cap-sub" data-i18n="cap3D">跨 25s 后台常驻 PTY，折叠刷屏日志并保留完整报错</div>
             </div>
           </div>
           <div class="cap-item">
             <span class="cap-icon purple" aria-hidden="true">#</span>
             <div>
-              <div class="cap-title" data-i18n="cap4T">指纹补丁 &amp; 秒级撤回</div>
-              <div class="cap-sub" data-i18n="cap4D">12 位 SHA-256 防误改，Myers Diff + 快照回滚</div>
+              <div class="cap-title" data-i18n="cap4T">多文件事务补丁 &amp; 内联自测</div>
+              <div class="cap-sub" data-i18n="cap4D">fs_search 直出指纹，verify_cmd 失败自动回滚</div>
             </div>
           </div>
         </div>
@@ -1507,7 +1507,7 @@
         <div class="sec-head">
           <div class="sec-tag">INTERACTIVE WORKBENCH</div>
           <h2 class="sec-title" data-i18n="demoTitle">四大核心能力交互式终端演练</h2>
-          <p class="sec-desc" data-i18n="demoDesc">体验从 hub_list 秒搜、hub_schema 取参到 hub_call 调 GitHub 远程接口的三步闭环，或亲手模拟 31s 跨超时编译、过期指纹冲突拦截与长对话压缩防掉线切换。</p>
+          <p class="sec-desc" data-i18n="demoDesc">体验 v0.3.0 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。</p>
         </div>
 
         <div class="workbench">
@@ -1520,7 +1520,7 @@
             <div class="wb-win-title">gemini-gravity — launchd host-bridge — zsh (120×40)</div>
             <div class="wb-status-pill">
               <span class="eyebrow-dot"></span>
-              <span id="wb-bridge-pill">v0.2.0 · 0% CPU · socket 0600</span>
+              <span id="wb-bridge-pill">v0.3.0 · 0% CPU · socket 0600</span>
             </div>
           </div>
 
@@ -1539,7 +1539,7 @@
             </button>
             <button type="button" class="demo-tab" data-demo="bridge">
               <span class="demo-tab-num">04 · DUAL BRIDGE</span>
-              <span data-i18n="dTab4">长对话压缩防掉线双通道</span>
+              <span data-i18n="dTab4">双通道 + 断点账本防失忆</span>
             </button>
           </div>
 
@@ -1600,7 +1600,7 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/zerovane/gemini-gravity" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/zerovane/gemini-gravity/releases/latest" target="_blank" rel="noopener noreferrer">Releases (v0.2.0)</a>
+        <a href="https://github.com/zerovane/gemini-gravity/releases/latest" target="_blank" rel="noopener noreferrer">Releases (v0.3.0)</a>
         <a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO</a>
       </div>
     </div>
@@ -1618,31 +1618,31 @@
           navSec: "安全架构",
           eyebrow: "专为 Gemini for macOS 打造的零依赖 Go 原生宿主引擎",
           heroTitle: "把云端飘着的 Gemini 拉回 Mac 本地重力场",
-          heroSub: "一个 ~7 MB 静态 Go 二进制 + launchd 宿主守护进程，一次性打通 macOS 沙盒拦截、25 秒工具硬超时、长对话上下文压缩掉线、本地与远程 HTTP/SSE MCP 聚合以及 SHA-256 原子补丁回滚。",
+          heroSub: "一个 ~7 MB 静态 Go 二进制 + launchd 常驻宿主引擎（零外部 API Token 消耗），一次性打通 macOS 沙盒拦截、单步批量读写与补丁内联测试回滚、18–21 秒持久化真终端与日志智能脱水、步数水位预警与跨轮断点防失忆，以及常驻本机可视化控制台。",
           m1: "零依赖纯 Go 单文件 (CGO=0)",
-          m2: "秒搜 300+ 本地与远程 MCP 工具",
-          m3: "持久化真终端无感跨超时不断连",
-          m4: "空闲 < 25 MB · 内核事件唤醒",
+          m2: "秒搜 300+ 工具 · <=5 匹配直出 Schema",
+          m3: "18–21s 真终端 + 刷屏日志智能脱水",
+          m4: "空闲 < 25 MB · 常驻本地控制台 (ggrav ui)",
           tabSource: "源码一键安装 (Go 1.23+)",
-          tabRelease: "免 Go 预编译包 (v0.2.0)",
-          tabConnect: "接入客户端 & 复用 Claude MCP",
+          tabRelease: "免 Go 预编译包 (v0.3.0)",
+          tabConnect: "接入客户端 & 本地控制台",
           copyBtn: "复制命令",
           copiedBtn: "✓ 已复制",
           toastCopied: "命令已复制到剪贴板",
           cap1T: "沙盒免弹窗宿主直通",
           cap1D: "launchd 守护 + 稳定签名，告别 status 126",
-          cap2T: "本地 + 远程 MCP 总机",
-          cap2D: "软链复用 ~/.claude.json，自动接管系统代理",
-          cap3T: "跨 25s 持久化真终端",
-          cap3D: "10s 无感转后台 PTY，实时透视活跃子进程 PID",
-          cap4T: "指纹补丁 & 秒级撤回",
-          cap4D: "12 位 SHA-256 防误改，Myers Diff + 快照回滚",
-          demoTitle: "四大核心能力交互式终端演练",
-          demoDesc: "体验从 hub_list 秒搜、hub_schema 取参到 hub_call 调 GitHub 远程接口的三步闭环，或亲手模拟 31s 跨超时编译、过期指纹冲突拦截与长对话压缩防掉线切换。",
-          dTab1: "<1ms 本地 + 远程总机",
-          dTab2: "突破 25 秒超时真终端",
-          dTab3: "指纹校验补丁 & 快照撤回",
-          dTab4: "长对话压缩防掉线双通道",
+          cap2T: "2 步直达 MCP 总机",
+          cap2D: "复用 ~/.claude.json，<=5 匹配自动内联 Schema",
+          cap3T: "18–21s 真终端 & 智能脱水",
+          cap3D: "跨 25s 后台常驻 PTY，折叠刷屏日志并保留完整报错",
+          cap4T: "多文件事务补丁 & 内联自测",
+          cap4D: "fs_search 直出指纹，verify_cmd 失败自动回滚",
+          demoTitle: "四大核心能力交互式终端演练 (v0.3.0)",
+          demoDesc: "体验 v0.3.0 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。",
+          dTab1: "<1ms 2 步直达总机",
+          dTab2: "18–21s 真终端 & 日志脱水",
+          dTab3: "多文件事务补丁 & 内联自测",
+          dTab4: "双通道 + 断点账本防失忆",
           whyTitle: "直击 Gemini for macOS 原生开发的六堵墙",
           whyDesc: "无需公网内网穿透、无需 Docker 容器、无需 Node/Python 运行时，把原本脆弱的本地工具调用升级为工程级闭环。",
           toolsTitle: "为什么严格收敛为 12 个扁平正交工具？",
@@ -1658,31 +1658,31 @@
           navSec: "Zero-Trust Security",
           eyebrow: "Zero-Dependency Go Native Host Engine for Gemini on macOS",
           heroTitle: "Give Gemini for macOS Real Local Gravity",
-          heroSub: "One ~7 MB static Go binary + user-level launchd daemon that breaks past macOS App Sandbox blocks, the 25s tool timeout, context-compaction MCP drops, local & remote HTTP/SSE MCP sprawl, and blind file overwrites.",
+          heroSub: "One ~7 MB static Go binary + user-level launchd daemon (zero external API tokens): multi-file batch I/O & atomic patching with inline verify_cmd rollback, 18–21s persistent PTYs with smart log dehydration, 2-step inline-schema MCP Hub, turn-step watermarks & compaction-proof checkpoints, plus a 24/7 resident local console.",
           m1: "Static pure-Go binary (CGO=0)",
-          m2: "Cached search across 300+ MCP tools",
-          m3: "Persistent PTYs past the 25s wall",
-          m4: "< 25 MB idle RAM, pure kernel wait",
+          m2: "300+ MCP tools · <=5 auto-inline Schema",
+          m3: "18–21s PTYs + smart log dehydration",
+          m4: "< 25 MB RAM · resident local console (ggrav ui)",
           tabSource: "Build from Source (Go 1.23+)",
-          tabRelease: "Prebuilt Bundle (v0.2.0)",
-          tabConnect: "Connect & Reuse ~/.claude.json",
+          tabRelease: "Prebuilt Bundle (v0.3.0)",
+          tabConnect: "Connect & Local Console",
           copyBtn: "Copy",
           copiedBtn: "✓ Copied",
           toastCopied: "Copied command to clipboard",
           cap1T: "Sandbox-Free Host Bridge",
           cap1D: "launchd daemon + TCC signing ends status 126",
-          cap2T: "Local + Remote MCP Hub",
-          cap2D: "Symlink ~/.claude.json · auto macOS proxy",
-          cap3T: "Stateful PTY Past 25s Wall",
-          cap3D: "Promotes at 10s · live leaf-process PID/CPU",
-          cap4T: "Hash Patch & 1-Step Undo",
-          cap4D: "12-char SHA-256 guard · Myers diff & snapshots",
-          demoTitle: "Interactive macOS Terminal Workbench",
-          demoDesc: "Step through the 3-stage remote MCP flow (hub_list → hub_schema → hub_call live GitHub Release response), test a 31.4s build past the 25s wall, block stale SHA-256 overwrites, or toggle context compaction.",
-          dTab1: "<1ms Local + Remote Hub",
-          dTab2: "Persistent PTY Past 25s",
-          dTab3: "SHA-256 Patch & Undo",
-          dTab4: "Compaction-Proof Bridge",
+          cap2T: "2-Step MCP Hub",
+          cap2D: "Symlink ~/.claude.json · <=5 matches inline Schema",
+          cap3T: "18–21s PTY & Log Dehydration",
+          cap3D: "Past 25s wall · folds boilerplate, keeps 100% errors",
+          cap4T: "Batch Patch & Inline Verify",
+          cap4D: "fs_search inline hash · verify_cmd auto-rollback",
+          demoTitle: "Interactive macOS Terminal Workbench (v0.3.0)",
+          demoDesc: "Explore v0.3.0's inline-schema MCP Hub fast-path, 18s sync PTY window + smart log dehydration past 25s, transactional multi-file writer_patch + inline verify_cmd, and Step-18 watermark + compaction-proof checkpoint ledger.",
+          dTab1: "<1ms 2-Step MCP Hub",
+          dTab2: "18–21s PTY & Dehydration",
+          dTab3: "Batch Patch & Verify",
+          dTab4: "Dual Bridge & Checkpoints",
           whyTitle: "Six Engineering Walls in Gemini for macOS — Solved",
           whyDesc: "No public tunnels, no Docker daemon, no Node/Python runtime tax. Upgrade fragile local tool calls into an atomic engineering loop.",
           toolsTitle: "Why Strictly 12 Flat-Schema Tools?",
@@ -1704,7 +1704,7 @@
           schema: '{\n  "server": "github",\n  "transport": "Streamable HTTP (2025-03-26 · scutil System Proxy · Shell ${GITHUB_TOKEN})",\n  "tool": "get_latest_release",\n  "inputSchema": {\n    "type": "object",\n    "required": ["owner", "repo"],\n    "properties": {\n      "owner": { "type": "string", "description": "Repository owner" },\n      "repo":  { "type": "string", "description": "Repository name" }\n    }\n  }\n}',
           callArgs: '{"owner":"zerovane","repo":"gemini-gravity"}',
           callMeta: "HTTP 200 OK · Streamable HTTP · Mcp-Session-Id: sess_9f3a2c · proxy: 127.0.0.1:7890 · 184 ms",
-          callResult: '{\n  "tag_name": "v0.2.0",\n  "name": "v0.2.0 — Unified Local & Remote HTTP/SSE MCP Hub",\n  "target_commitish": "main",\n  "published_at": "2026-12-27T04:34:44Z",\n  "assets": [\n    { "name": "gemini-gravity-v0.2.0-darwin-arm64.tar.gz", "size": 2645153 },\n    { "name": "gemini-gravity-v0.2.0-darwin-amd64.tar.gz", "size": 2831390 },\n    { "name": "checksums.txt", "size": 216 }\n  ]\n}'
+          callResult: '{\n  "tag_name": "v0.3.0",\n  "name": "v0.3.0 — High-Density Step-Saver, Anti-Compaction Ledger & Resident Local Console",\n  "target_commitish": "main",\n  "published_at": "2026-12-28T04:00:00Z",\n  "assets": [\n    { "name": "gemini-gravity-v0.3.0-darwin-arm64.tar.gz" },\n    { "name": "gemini-gravity-v0.3.0-darwin-amd64.tar.gz" },\n    { "name": "checksums.txt" }\n  ]\n}'
         },
         {
           name: "chrome-devtools",
@@ -1802,60 +1802,60 @@
           solEn: "Thin stdio shim bridges to a user-owned launchd daemon; stable code signing preserves macOS TCC grants."
         },
         {
-          titleZh: "~25 秒硬超时断头台",
-          titleEn: "~25s Hard Tool Timeout Wall",
-          painZh: "go test -race、前端打包或慢速 git 推送一旦超过 25 秒即被客户端强行掐断。",
-          painEn: "go test, npm builds, or slow git pushes get severed mid-flight at ~25 seconds.",
-          solZh: "快慢双车道调度：超过 10 秒无感晋升后台常驻 120×40 PTY，term_wait 增量续传日志并透视活跃子进程状态。",
-          solEn: "Commands over 10s auto-promote to persistent 120×40 PTYs; term_wait streams incremental cursors & live leaf PIDs."
+          titleZh: "~25 秒超时断连与重复轮询耗步数",
+          titleEn: "~25s Timeout & Wasteful Polling Steps",
+          painZh: "go test -race 或打包超 25 秒即被掐断；过短的同步窗口还会导致一轮编译白白消耗 3～4 步轮询。",
+          painEn: "Builds over 25s get severed, while short sync windows waste 3–4 tool steps polling medium-length tests.",
+          solZh: "23s 慢车道对齐 + 18s 同步窗口（绝大多数编译一步跑完），超长任务晋升后台常驻 PTY，term_wait (20–21s) 透视活跃子进程 PID。",
+          solEn: "18s sync PTY window finishes most builds in 1 step; longer runs auto-promote to persistent PTYs with 21s term_wait & leaf PIDs."
         },
         {
-          titleZh: "长对话压缩导致 MCP 掉线",
-          titleEn: "Context Compaction Drops MCP",
-          painZh: "长对话触发上下文压缩后，自定义本地 MCP 工具从会话中静默消失，只能被迫新开对话。",
-          painEn: "After long-chat context compaction, custom MCP tools vanish until you abandon the thread.",
-          solZh: "内置 /tmp/gemini-gravity-<uid> (0700) 命名管道副通道，零弹窗无缝接力已有 PTY 会话与 MCP 总机。",
-          solEn: "Automatic 0700 kernel FIFO secondary bridge seamlessly continues active PTYs & MCP calls with zero popups."
+          titleZh: "单轮步数墙与长对话 Compact 失忆",
+          titleEn: "Single-Turn Step Wall & Compaction Amnesia",
+          painZh: "单轮连续调用 ~25 步易触顶中断；超长对话触发云端压缩后不仅自定义 MCP 掉线，还会丢失重构进度记忆。",
+          painEn: "Hitting ~25–30 steps aborts a turn; cloud context compaction drops custom MCPs and wipes mid-refactor progress.",
+          solZh: "第 18 步自动注入水位预警，checkpoint_note 落盘本地断点账本并在下一轮第 1 步自动重注进度；配合 0700 FIFO 副通道零外部 API Token 接力。",
+          solEn: "Step-18 watermark warning + local checkpoint.json auto-injected on Step 1 of the next turn + 0700 FIFO fallback (zero external API tokens)."
         },
         {
-          titleZh: "多 MCP 冷启动与远程服务断层",
-          titleEn: "Local & Remote MCP Sprawl",
-          painZh: "直接挂载七八个 Node/Python MCP 冷启动耗时且吃内存；原生不支持远程 Streamable HTTP / SSE。",
-          painEn: "Mounting 8+ stdio servers cold-spawns runtimes; remote HTTP/SSE MCP servers aren't supported natively.",
-          solZh: "软链复用 ~/.claude.json：<1ms 磁盘缓存秒搜 300+ 工具，原生支持远程 HTTP/SSE、系统代理与终端变量继承。",
-          solEn: "Symlink ~/.claude.json once: <1ms cached search across 300+ local & remote HTTP/SSE tools + idle eviction."
+          titleZh: "多 MCP 冷启动与三步查参繁琐",
+          titleEn: "MCP Sprawl & Multi-Step Schema Lookups",
+          painZh: "直接挂七八个 Node/Python MCP 冷启动吃内存；每次先搜列表再查 Schema 还要多花一步工具配额。",
+          painEn: "Mounting 8+ stdio servers bloats RAM, and fetching tool schemas separately costs an extra turn step every call.",
+          solZh: "软链复用 ~/.claude.json：<1ms 秒搜 300+ 本地与远程 HTTP/SSE 工具；匹配 <=5 个时自动内联 Schema，参数报错自动附带缓存定义。",
+          solEn: "Symlink ~/.claude.json: <1ms search across 300+ local/remote tools; auto-inlines inputSchema when <=5 match & on arg errors."
         },
         {
-          titleZh: "整文件盲写与难以撤回",
-          titleEn: "Blind Full-File Overwrites",
-          painZh: "大文件全量覆盖极易漏行或覆盖并发改动，出错后缺乏轻量级精准回滚手段。",
-          painEn: "Full-file rewrites clobber concurrent edits and risk corrupting large source files.",
-          solZh: "fs_read 签发 12 位 SHA-256 指纹，writer_patch 执行多段原子替换 + Myers Diff，writer_revert 一键快照还原。",
-          solEn: "12-char SHA-256 file_hash verification, multi-hunk atomic rename writes, Myers diff, and 1-step snapshot undo."
+          titleZh: "逐个文件串行读写改测耗尽配额",
+          titleEn: "Serial Read-Edit-Test Step Burn",
+          painZh: "搜索后还要再读一遍拿指纹、改 5 个文件调 5 次工具、改完再调终端跑测试，十几个步数瞬间蒸发。",
+          painEn: "Searching, re-reading for hashes, patching 5 files one-by-one, and running tests separately burns 12+ steps.",
+          solZh: "fs_search 直出文件指纹，fs_read 支持 20 文件单步批读，writer_patch 支持跨文件原子事务 + 同一步内联 verify_cmd（失败自动回滚）。",
+          solEn: "fs_search emits inline file_hash, fs_read batches 20 files, and writer_patch runs transactional files_json + inline verify_cmd auto-rollback in 1 step."
         },
         {
-          titleZh: "ANSI 乱码刷屏与静默假死",
-          titleEn: "Noisy Logs & Silent Hangs",
-          painZh: "彩色控制符、\\r 进度条撑爆上下文窗口，Python 缓冲输出让模型误判进程卡死。",
-          painEn: "ANSI escapes and \\r progress bars flood tokens while buffered Python stdout looks hung.",
-          solZh: "2 MB 环形缓冲区自动剥离 ANSI/\\r、注入 PYTHONUNBUFFERED=1 与 PAGER=cat，单次响应严格限流 16 KB。",
-          solEn: "2 MB ring buffer strips ANSI/\\r, injects PYTHONUNBUFFERED=1 & PAGER=cat, and caps responses at 16 KB."
+          titleZh: "刷屏日志加速压缩与黑盒不可见",
+          titleEn: "Boilerplate Token Flood & Black-Box State",
+          painZh: "几百行测试通过日志与 ANSI 控制符飞速撑爆上下文窗口；守护进程在后台跑了什么缺乏直观可观测面板。",
+          painEn: "Hundreds of passing test lines flood context and trigger early compaction, with zero visibility into live daemon calls.",
+          solZh: "智能日志脱水折叠成功刷屏行（100% 保留告警与失败报错块）；内置 ggrav ui 常驻本机回环纯本地实时审计、快照与总机控制台。",
+          solEn: "Smart log dehydration folds passing boilerplate (keeping 100% of warnings & error hunks) + resident loopback ggrav ui local console."
         }
       ];
 
       var TOOLS = [
         { name: "fs_tree", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "极速生成目录结构树，自动跳过 .git / node_modules 与构建产物（5s 缓存）。", en: "Compact directory tree skipping .git, node_modules, and build folders (5s cache).", cmd: 'ggrav call fs_tree \'{"path":"~/Projects/app","max_depth":3}\'' },
-        { name: "fs_search", cat: "explorer", lane: "Slow", hint: "readOnly", zh: "基于 ripgrep 的智能大小写全文检索，支持上下文行、隐藏配置与非法正则自动字面量降级。", en: "Ripgrep search with context_lines, smart-case, hidden configs, and automatic literal fallback.", cmd: 'ggrav call fs_search \'{"path":"~/Projects/app","query":"Mcp-Session-Id","context_lines":2}\'' },
-        { name: "fs_read", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "按行区间精准读取文件，返回行号与 12 位 SHA-256 file_hash（内置 10 MiB 与二进制保护）。", en: "1-indexed line-range reader returning numbered lines and 12-char SHA-256 file_hash.", cmd: 'ggrav call fs_read \'{"path":"~/Projects/app/internal/router.go","start_line":1,"end_line":80}\'' },
+        { name: "fs_search", cat: "explorer", lane: "Slow", hint: "readOnly", zh: "基于 ripgrep 的智能检索（支持 context_lines），并在尾部直接输出匹配文件的 [file_hashes]，省去二次 fs_read。", en: "Ripgrep search with context_lines + inline [file_hashes] per matched file so writer_patch skips an extra fs_read.", cmd: 'ggrav call fs_search \'{"path":"~/Projects/app","query":"StepTracker","context_lines":3}\'' },
+        { name: "fs_read", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "支持单文件行区间或 paths_json 多文件（最多 20 个）单步批量读取，返回行号与 12 位 SHA-256 file_hash。", en: "Single-file or paths_json batch reader (up to 20 files in 1 step) returning numbered lines and 12-char file_hash.", cmd: 'ggrav call fs_read \'{"paths_json":"[\"internal/a.go\",{\"path\":\"internal/b.go\",\"start_line\":1,\"end_line\":80}]"}\'' },
         { name: "git_status_diff", cat: "explorer", lane: "Fast", hint: "readOnly", zh: "一站式获取 git status --short 及工作区 / 暂存区 / stat_only / 单文件 target 差异。", en: "Concise git status --short plus working-tree, --cached, stat_only, or single-file target diff.", cmd: 'ggrav call git_status_diff \'{"path":"~/Projects/app","stat_only":true}\'' },
-        { name: "writer_patch", cat: "writer", lane: "Fast", hint: "Write", zh: "校验 file_hash 后执行单处或多段 (edits_json) 原子补丁，保留换行符与权限并生成快照与 Myers Diff。", en: "Hash-verified atomic single or multi-hunk (edits_json) patch with CRLF preservation, snapshot & Myers diff.", cmd: 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","old_text":"18 * time.Second","new_text":"resolveTimeout(override, 18*time.Second)"}\'' },
-        { name: "writer_revert", cat: "writer", lane: "Fast", hint: "Write", zh: "传入 snapshot_id 秒级无损还原文件字节；不传参数时直接列出最近可回滚的历史快照清单。", en: "Instant byte-exact rollback by snapshot_id, or omit snapshot_id to list recent snapshots.", cmd: 'ggrav call writer_revert \'{"snapshot_id":"snap_179834_f4dbb4"}\'' },
-        { name: "term_run", cat: "pty", lane: "Slow", hint: "Exec", zh: "在 120×40 真 PTY 中运行命令（自动加载 nvm/pyenv/Homebrew PATH），超 10 秒无感转入后台常驻。", en: "Run commands in a 120×40 macOS PTY (auto-loads nvm/pyenv/Homebrew); promotes to background after 10s.", cmd: 'ggrav call term_run \'{"command":"go test -race ./...","cwd":"~/Projects/app"}\'' },
-        { name: "term_wait", cat: "pty", lane: "Slow", hint: "readOnly", zh: "基于 cursor 增量拉取后台 PTY 新输出（最长等待 18s），静默超时自动附带活跃子进程 PID/CPU/内存快照。", en: "Incremental cursor polling (up to 18s) with live leaf-process PID/CPU/RAM diagnostics on silent waits.", cmd: 'ggrav call term_wait \'{"session_id":"pty_4","cursor":1420,"wait_seconds":15}\'' },
+        { name: "writer_patch", cat: "writer", lane: "Fast", hint: "Write", zh: "单文件或 files_json 跨文件全有或全无原子事务补丁；支持同一步内联 verify_cmd（失败自动回滚）与保存断点账本。", en: "Single or transactional multi-file (files_json) atomic patch + inline verify_cmd (rollback_on_fail) & checkpoint_note.", cmd: 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","old_text":"10 * time.Second","new_text":"18 * time.Second","verify_cmd":"go test ./internal/bridge/...","rollback_on_fail":true}\'' },
+        { name: "writer_revert", cat: "writer", lane: "Fast", hint: "Write", zh: "按 snapshot_id 秒级回滚单文件或批量事务补丁；同时支持保存、查看或清除抗 Compact 失忆的跨轮断点账本。", en: "Instant single or batch rollback by snapshot_id, plus saving/viewing/clearing compaction-proof task checkpoints.", cmd: 'ggrav call writer_revert \'{"snapshot_id":"snap_batch_179842_f4dbb4","clear_checkpoint":true}\'' },
+        { name: "term_run", cat: "pty", lane: "Slow", hint: "Exec", zh: "120×40 真 PTY 运行命令（默认 18s / 最长 20s 同步窗口），成功退出自动对刷屏冗余日志做智能脱水，超长转后台常驻。", en: "120×40 macOS PTY (18s default / 20s max sync window) with smart passing-log dehydration & seamless async promotion.", cmd: 'ggrav call term_run \'{"command":"go test -race ./...","cwd":"~/Projects/app"}\'' },
+        { name: "term_wait", cat: "pty", lane: "Slow", hint: "readOnly", zh: "基于 cursor 增量拉取后台 PTY 输出（默认 20s / 最长 21s），静默超时自动透出活跃子进程 PID/CPU/内存，退出自动日志脱水。", en: "Incremental cursor polling (20s default / 21s max) with live leaf-process PID/CPU/RAM diagnostics & exit log dehydration.", cmd: 'ggrav call term_wait \'{"session_id":"pty_4","cursor":1420,"wait_seconds":20}\'' },
         { name: "term_input", cat: "pty", lane: "Fast", hint: "Exec", zh: "向运行中的 PTY 发送交互输入、CTRL_C 中断信号或 STOP（连根清理整个 -PGID 子进程树）。", en: "Send stdin text, CTRL_C, or STOP (cleanly terminates the entire -PGID process group).", cmd: 'ggrav call term_input \'{"session_id":"pty_4","signal":"CTRL_C"}\'' },
-        { name: "hub_list", cat: "hub", lane: "Fast", hint: "readOnly", zh: "<1ms 从本地缓存浏览或按关键词检索全部本地 stdio 与远程 HTTP/SSE 下游 MCP 工具。", en: "Browse or keyword-search all cached local stdio & remote HTTP/SSE MCP tools in <1ms.", cmd: 'ggrav call hub_list \'{"query":"release"}\'' },
-        { name: "hub_schema", cat: "hub", lane: "Fast", hint: "readOnly", zh: "仅在确定调用目标后按需拉取单个 server.tool 的完整 JSON Schema，保持上下文极致干净。", en: "Fetch the full JSON inputSchema on demand for a single server.tool without polluting context.", cmd: 'ggrav call hub_schema \'{"server":"github","tool":"get_latest_release"}\'' },
-        { name: "hub_call", cat: "hub", lane: "Slow", hint: "Exec", zh: "调用本地或远程 MCP 工具：支持按需懒连接、Mcp-Session-Id 404 自愈重连、错误栈透传与空闲自动回收。", en: "Invoke local stdio or remote HTTP/SSE MCP tools with lazy connect, 404 session self-heal & idle reaping.", cmd: 'ggrav call hub_call \'{"server":"github","tool":"get_latest_release","arguments":{"owner":"zerovane","repo":"gemini-gravity"}}\'' }
+        { name: "hub_list", cat: "hub", lane: "Fast", hint: "readOnly", zh: "<1ms 秒搜本地 stdio 与远程 HTTP/SSE 工具；当匹配 <=5 个工具（或开启 include_schema）时自动内联 inputSchema。", en: "<1ms search across local stdio & remote HTTP/SSE tools; auto-inlines compact inputSchema whenever <=5 tools match.", cmd: 'ggrav call hub_list \'{"query":"release"}\'' },
+        { name: "hub_schema", cat: "hub", lane: "Fast", hint: "readOnly", zh: "当宽泛搜索匹配 >5 个工具时，按需单独拉取指定 server.tool 的完整 JSON Schema。", en: "Fetch full JSON inputSchema on demand for a specific server.tool when broad searches match >5 tools.", cmd: 'ggrav call hub_schema \'{"server":"github","tool":"get_latest_release"}\'' },
+        { name: "hub_call", cat: "hub", lane: "Slow", hint: "Exec", zh: "调用本地或远程 MCP 工具（懒连接 + 404 会话自愈 + 空闲回收）；入参校验失败时自动附带缓存的 inputSchema 省去反查。", en: "Invoke local stdio or remote HTTP/SSE MCP tools; automatically attaches cached inputSchema on argument validation errors.", cmd: 'ggrav call hub_call \'{"server":"github","tool":"get_latest_release","arguments":{"owner":"zerovane","repo":"gemini-gravity"}}\'' }
       ];
 
       var SEC_CARDS = [
@@ -1888,6 +1888,12 @@
           enT: "Redacted 10 MiB Audit Log",
           zhD: "audit.jsonl 自动掩码 Bearer Token、API Key、ghp_* / github_pat_* 与 URL 凭据，满 10 MiB 自动轮转；跨域重定向自动剥离认证头。",
           enD: "audit.jsonl masks Bearer tokens, API keys, and GitHub PATs with 10 MiB rotation; cross-host redirects strip auth headers."
+        },
+        {
+          zhT: "本机回环常驻控制台隔离 (ggrav ui)",
+          enT: "Local-Only Resident Console (ggrav ui)",
+          zhD: "ggrav ui 严格绑定本机回环网卡与 0600 持久化会话令牌，内置 DNS Rebinding 与同源 CSRF 校验，保留软链与密钥原位管理 mcp.json，零公网或网页端 MCP 暴露。",
+          enD: "ggrav ui binds strictly to localhost loopback with 0600 session token auth, DNS-rebinding & CSRF guards, symlink-safe mcp.json management, and zero web MCP exposure."
         }
       ];
 
@@ -1986,24 +1992,22 @@
         }
         if (state.installTab === "release") {
           var isArm = state.arch === "arm64";
-          var pkg = isArm ? "gemini-gravity-v0.2.0-darwin-arm64" : "gemini-gravity-v0.2.0-darwin-amd64";
-          var sha = isArm
-            ? "sha256: 05075a2deed0b4add83726937f59e57da0124cb22a2bcb0d8804a79bf96251d0"
-            : "sha256: 8dfdc125945ae7d3ae18ed3298170fe499c1a443d3318bf417083973ada37f98";
+          var pkg = isArm ? "gemini-gravity-v0.3.0-darwin-arm64" : "gemini-gravity-v0.3.0-darwin-amd64";
+          var sha = "v0.3.0 · SHA-256 verified via checksums.txt in GitHub Releases";
           return {
-            raw: "curl -fsSL https://github.com/zerovane/gemini-gravity/releases/download/v0.2.0/" + pkg + ".tar.gz | tar -xz\n./" + pkg + "/Install-Gemini-Gravity.command",
+            raw: "curl -fsSL https://github.com/zerovane/gemini-gravity/releases/download/v0.3.0/" + pkg + ".tar.gz | tar -xz\n./" + pkg + "/Install-Gemini-Gravity.command",
             hint: isZh
-              ? "无需安装 Go 环境；也可直接从 Releases 下载压缩包双击 Install-Gemini-Gravity.command 完成安装。"
-              : "No Go toolchain needed; or download the tarball from Releases and double-click Install-Gemini-Gravity.command.",
+              ? "无需安装 Go 环境；压缩包内含 Install-Gemini-Gravity.command 与双击即开的 Open-Gravity-Console.command。"
+              : "No Go toolchain needed; bundle includes Install-Gemini-Gravity.command and Open-Gravity-Console.command.",
             sha: sha
           };
         }
         return {
-          raw: "# 1) Gemini Settings -> Connectors -> Custom Apps -> Local MCP\n~/.local/bin/gemini-gravity --transport stdio\n\n# 2) Reuse existing Claude Code / Cursor local & remote MCP servers\nln -sf ~/.claude.json ~/.gemini-gravity/mcp.json && ggrav reload",
+          raw: "# 1) Gemini Settings -> Connectors -> Custom Apps -> Local MCP\n~/.local/bin/gemini-gravity --transport stdio\n\n# 2) Reuse existing Claude Code / Cursor MCP servers & open resident local console\nln -sf ~/.claude.json ~/.gemini-gravity/mcp.json && ggrav ui",
           hint: isZh
-            ? "同时可在 Gemini Settings -> Skills 导入 skills/gemini-gravity/SKILL.md 开启完整闭环工作流。"
-            : "Also import skills/gemini-gravity/SKILL.md in Gemini Settings -> Skills for the full atomic workflow.",
-          sha: "Hot-reloads config.json & mcp.json on mtime change"
+            ? "同时在 Gemini Settings -> Skills 导入 skills/gemini-gravity/SKILL.md 开启批处理省步数与防 Compact 失忆闭环。"
+            : "Also import skills/gemini-gravity/SKILL.md in Gemini Settings -> Skills for batch step-saving & compaction-proof checkpoints.",
+          sha: "Hot-reloads config.json & mcp.json · 24/7 Resident Local Console"
         };
       }
 
@@ -2059,8 +2063,8 @@
 
         var pill = document.getElementById("wb-bridge-pill");
         pill.textContent = (state.demoTab === "bridge" && state.compacted)
-          ? "fallback · FIFO 0700"
-          : "v0.2.0 · 0% CPU · socket 0600";
+          ? "fallback · FIFO 0700 + checkpoint"
+          : "v0.3.0 · 0% CPU · socket 0600";
 
         if (state.demoTab === "hub") renderHubDemo(isZh);
         else if (state.demoTab === "pty") renderPtyDemo(isZh);
@@ -2138,11 +2142,11 @@
           '<div class="hub-pipeline-bar">' +
             '<button type="button" class="pipe-step ' + (state.hubStep === 1 ? "active" : "") + '" data-hstep="1">' +
               '<div class="pipe-step-tag"><span>STEP 1 · hub_list</span><span>0.6 ms</span></div>' +
-              '<div>' + (isZh ? "本地磁盘缓存秒级检索目标工具" : "Sub-ms disk cache lookup") + '</div>' +
+              '<div>' + (isZh ? "秒级检索 · <=5 匹配自动内联 Schema" : "Sub-ms search · <=5 auto-inlines Schema") + '</div>' +
             '</button>' +
             '<button type="button" class="pipe-step ' + (state.hubStep === 2 ? "active" : "") + '" data-hstep="2">' +
-              '<div class="pipe-step-tag"><span>STEP 2 · hub_schema</span><span>0.4 ms</span></div>' +
-              '<div>' + (isZh ? "仅按需提取单个接口参数定义" : "Fetch single inputSchema on demand") + '</div>' +
+              '<div class="pipe-step-tag"><span>STEP 2 · Inline / hub_schema</span><span>0 ms saved</span></div>' +
+              '<div>' + (isZh ? "精准匹配免查参，宽泛搜索按需拉取" : "Auto-inlined on <=5 matches (or on-demand)") + '</div>' +
             '</button>' +
             '<button type="button" class="pipe-step ' + (state.hubStep === 3 ? "active" : "") + '" data-hstep="3">' +
               '<div class="pipe-step-tag"><span>STEP 3 · hub_call</span><span>' + (activeSrv.isRemote ? "HTTP 200" : "stdio") + '</span></div>' +
@@ -2275,10 +2279,10 @@
       function renderPtyScreen(isZh, cur) {
         var st = state.ptyStage;
         var steps = [
-          { idx: 0, t: "0s – 10s", zh: "1. 同步快车道运行", en: "1. Sync Window (0-10s)" },
-          { idx: 1, t: "10.0s", zh: "2. 无感晋升后台 PTY", en: "2. Auto-Promote at 10s" },
-          { idx: 2, t: "26.0s (>25s!)", zh: "3. 跨过 25s 透视子进程", en: "3. Past 25s + Leaf PID" },
-          { idx: 3, t: "31.4s", zh: "4. 完整跑通增量收尾", en: "4. Clean Exit (exit 0)" }
+          { idx: 0, t: "0s – 18s", zh: "1. 18s 宽同步窗口", en: "1. 18s Sync Window" },
+          { idx: 1, t: "18.0s", zh: "2. 超长任务转后台 PTY", en: "2. Auto-Promote at 18s" },
+          { idx: 2, t: "26.0s (>25s!)", zh: "3. 20s 轮询 + 子进程透视", en: "3. 20s Wait + Leaf PID" },
+          { idx: 3, t: "31.4s", zh: "4. 完结 + 智能日志脱水", en: "4. Exit 0 + Log Dehydrated" }
         ];
 
         var stepsHtml = steps.map(function (s) {
@@ -2296,19 +2300,19 @@
             '<div class="hl-red">✗ Sent SIGINT to process group -48210 (session_id: pty_4 | status: interrupted | zero orphan processes)</div>';
         } else {
           if (st >= 0) {
-            logs += '<div class="hl-muted">[00:00 → 00:10] 120×40 PTY spawned · PAGER=cat · PYTHONUNBUFFERED=1 · nvm/pyenv/Homebrew PATH loaded</div>';
+            logs += '<div class="hl-muted">[00:00 → 00:18] 120×40 PTY · sync_wait_sec=18s (SlowTimeout=23s) · PAGER=cat · PYTHONUNBUFFERED=1</div>';
           }
           if (st >= 1) {
             logs += '<div style="color:#D8B4FE;margin-top:6px;">session_id: pty_4 | status: running | cursor: 1420  ' +
-              (isZh ? "↳ 已超 10s，无感晋升后台常驻会话（避开 25s 客户端超时）" : "↳ Auto-promoted to background PTY at 10s (bypasses 25s client timeout)") + "</div>";
+              (isZh ? "↳ 已满 18s 同步窗口，无感晋升后台常驻会话（多数中短测试在 18s 内一步直出）" : "↳ Promoted to background PTY at 18s (most medium builds finish in 1 step)") + "</div>";
           }
           if (st >= 2) {
             logs +=
-              '<div class="term-cmd-line" style="margin-top:10px;margin-bottom:6px;"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">term_wait</span> <span class="hl-arg">\'{"session_id":"pty_4","cursor":1420,"wait_seconds":15}\'</span></div>' +
+              '<div class="term-cmd-line" style="margin-top:10px;margin-bottom:6px;"><span class="cmd-prompt">❯</span><span class="hl-cmd">ggrav</span> call <span class="hl-tool">term_wait</span> <span class="hl-arg">\'{"session_id":"pty_4","cursor":1420,"wait_seconds":20}\'</span></div>' +
               '<div class="leaf-box">[active leaf @ 26s &gt; 25s wall] ' + esc(cur.leaf) + "</div>";
           }
           if (st >= 3) {
-            logs += '<div class="hl-green" style="font-weight:600;margin-top:8px;">✓ ' + esc(cur.done) + ' <span class="hl-muted" style="font-weight:400;">(session_id: pty_4 | status: exited | exit_code: 0 | cursor: 4892)</span></div>';
+            logs += '<div class="hl-green" style="font-weight:600;margin-top:8px;">✓ ' + esc(cur.done) + ' <span class="hl-muted" style="font-weight:400;">[dehydrated 182 passing lines → 16 summary/warning lines | exit_code: 0]</span></div>';
           }
         }
 
@@ -2358,11 +2362,11 @@
         var leftCmd = "";
         var leftOut = "";
         if (state.patchMode === "patched") {
-          leftCmd = 'ggrav call writer_patch \'{"path":"internal/router.go","file_hash":"657cda5d4aa6","edits_json":"[...]"}\'';
+          leftCmd = 'ggrav call writer_patch \'{"files_json":"[...]","verify_cmd":"go test ./internal/router/...","rollback_on_fail":true}\'';
           leftOut =
-            '<div class="hl-cmd" style="font-weight:600;">Patched internal/router.go</div>' +
-            '<div class="hl-muted">snapshot_id: <span style="color:#D8B4FE;">snap_179834_f4dbb4</span> | new_hash: <span class="hl-green">229bf68dff80</span></div>' +
-            '<div style="margin-top:8px;" class="hl-muted">@@ -42,2 +42,2 @@</div>' +
+            '<div class="hl-cmd" style="font-weight:600;">Patched 2 files transactionally + verify_cmd PASS (-2 steps saved)</div>' +
+            '<div class="hl-muted">snapshot_id: <span style="color:#D8B4FE;">snap_batch_179834_f4dbb4</span> | new_hash: <span class="hl-green">229bf68dff80</span></div>' +
+            '<div style="margin-top:8px;" class="hl-muted">@@ -42,2 +42,2 @@ [verify_cmd exit_code=0 in 410ms]</div>' +
             '<span class="diff-del">-42: timeout := 18 * time.Second</span>' +
             '<span class="diff-add">+42: timeout := resolveTimeout(override, 18*time.Second)</span>';
         } else if (state.patchMode === "conflict") {
@@ -2443,12 +2447,12 @@
           '</svg></div>';
 
         var log = state.compacted
-          ? '<div class="hl-amber">' + (isZh ? "[系统事件] 对话达到上下文压缩阈值，客户端自定义 MCP 声明被重置 → Skill 自动零弹窗切换至副通道：" : "[Event] Context compaction dropped custom_local_mcp declarations → Skill seamlessly routes via 0700 FIFO:") + '</div>' +
+          ? '<div class="hl-amber">' + (isZh ? "[第 18 步水位预警 → 跨轮重置 + Compact 触发] 守护进程自动从 checkpoint.json 恢复断点记忆并走 0700 FIFO 接力：" : "[Step-18 Watermark → New Turn + Compaction] Daemon auto-injects checkpoint.json & routes via 0700 FIFO:") + '</div>' +
             '<div class="term-cmd-line" style="margin-top:6px;"><span class="cmd-prompt">❯</span>/tmp/gemini-gravity-$(id -u)/ggrav call <span class="hl-tool">term_wait</span> <span class="hl-arg">\'{"session_id":"pty_4","cursor":1420}\'</span><span class="term-caret" aria-hidden="true"></span></div>' +
-            '<div class="hl-green">✓ Connected to same launchd daemon in 1.4 ms — pty_4 output, file snapshots &amp; 317 MCP Hub tools 100% preserved!</div>'
-          : '<div class="hl-muted">' + (isZh ? "[主通道在线] 并发 JSON-RPC stdio 帧直连 ~/.gemini-gravity/gravity.sock (0600)，零队头阻塞：" : "[Primary Active] Concurrent stdio JSON-RPC multiplexed over ~/.gemini-gravity/gravity.sock (0600), zero HOL blocking:") + '</div>' +
-            '<div class="term-cmd-line" style="margin-top:6px;"><span class="cmd-prompt">❯</span>custom_local_mcp__gemini-gravity__fs_tree <span class="hl-arg">{"path":"~/Projects/app"}</span><span class="term-caret" aria-hidden="true"></span></div>' +
-            '<div class="hl-green">✓ Fast-lane response in 3.2 ms (daemon PID persistent across turns &amp; compactions)</div>';
+            '<div class="hl-green">✓ [gravity: active_checkpoint] Phase 1 router refactor verified (snap_batch_179834) · turn_step reset to 1/18 · pty_4 &amp; 317 Hub tools preserved!</div>'
+          : '<div class="hl-muted">' + (isZh ? "[主通道在线 + 常驻本地控制台 ggrav ui] 并发 stdio 直连 bridge.sock (0600)，实时追踪单轮步数水位 (turn_step=4/18)：" : "[Primary Active + Resident Local Console ggrav ui] Multiplexed stdio over bridge.sock (0600) with live turn_step=4/18 tracking:") + '</div>' +
+            '<div class="term-cmd-line" style="margin-top:6px;"><span class="cmd-prompt">❯</span>custom_local_mcp__gemini-gravity__fs_read <span class="hl-arg">{"paths_json":"[\"a.go\",\"b.go\",\"c.go\"]"}</span><span class="term-caret" aria-hidden="true"></span></div>' +
+            '<div class="hl-green">✓ Batch read 3 files in 2.8 ms (-2 turn steps saved · visible live in ggrav ui)</div>';
 
         document.getElementById("wb-screen").innerHTML = svg + log;
         document.getElementById("wb-footer").innerHTML =
