@@ -14,7 +14,14 @@
 
 ## 30 秒快速上手
 
-### 方式一：源码一键编译安装（需 Go 1.23+）
+### 方式一：Homebrew 一键安装（推荐，无需安装 Go）
+
+```bash
+brew install zerovane/tap/gemini-gravity
+brew services start gemini-gravity
+```
+
+### 方式二：源码一键编译安装（需 Go 1.23+）
 
 ```bash
 git clone https://github.com/zerovane/gemini-gravity.git
@@ -22,7 +29,7 @@ cd gemini-gravity
 ./scripts/install.sh
 ```
 
-### 方式二：下载免依赖预编译包（无需安装 Go）
+### 方式三：下载免依赖预编译包（无需安装 Go）
 
 1. 前往 **[Releases](../../releases/latest)** 下载 `gemini-gravity-<版本>-darwin-arm64.tar.gz`（Apple Silicon）或 `amd64`（Intel）并解压。
 2. 双击运行 **`Install-Gemini-Gravity.command`**（或在终端执行）。脚本会自动安装 `~/.local/bin/gemini-gravity`（及短命令 `ggrav`）、完成 TCC 稳定签名、拉起 `launchd` 常驻守护进程（内置纯本地可视化控制台，可随时执行 `ggrav ui` 或双击 **`Open-Gravity-Console.command`** 查看）并输出 `doctor` 自检报告。
@@ -31,8 +38,8 @@ cd gemini-gravity
 
 1. **Gemini 设置 → 连接器 → 自定义关联应用 → 本地 MCP**
    - **Name**：`gemini-gravity`
-   - **Command**：`~/.local/bin/gemini-gravity --transport stdio`
-2. **Gemini 设置 → Skills** → 导入仓库内的 `skills/gemini-gravity/SKILL.md`，启用 **代码探索 → 方案确认 → 原子补丁 → 终端验证（含长对话压缩自动降级）** 工作流。
+   - **Command**（Homebrew Apple Silicon）：`/opt/homebrew/opt/gemini-gravity/bin/gemini-gravity --transport stdio`（Intel 芯片 Homebrew 为 `/usr/local/opt/gemini-gravity/bin/gemini-gravity --transport stdio`；源码脚本或预编译包安装为 `~/.local/bin/gemini-gravity --transport stdio`）
+2. **Gemini 设置 → Skills** → 导入 `SKILL.md`（Homebrew 安装位于 `/opt/homebrew/opt/gemini-gravity/share/gemini-gravity/skills/gemini-gravity/SKILL.md`；源码或预编译包位于 `skills/gemini-gravity/SKILL.md`），启用 **高密度探索 → 方案确认 → 多文件事务补丁 → 终端脱水验证（含跨轮断点防失忆）** 工作流。
 
 ## 接入前后对比
 

@@ -14,7 +14,14 @@
 
 ## Try It in 30 Seconds
 
-### Option 1: Build & Install from Source (Go 1.23+)
+### Option 1: Homebrew (Recommended, No Go Required)
+
+```bash
+brew install zerovane/tap/gemini-gravity
+brew services start gemini-gravity
+```
+
+### Option 2: Build & Install from Source (Go 1.23+)
 
 ```bash
 git clone https://github.com/zerovane/gemini-gravity.git
@@ -22,7 +29,7 @@ cd gemini-gravity
 ./scripts/install.sh
 ```
 
-### Option 2: Prebuilt Release Bundle (No Go Required)
+### Option 3: Prebuilt Release Bundle (No Go Required)
 
 1. Download `gemini-gravity-<version>-darwin-arm64.tar.gz` (Apple Silicon) or `amd64` (Intel) from **[Releases](../../releases/latest)** and extract it.
 2. Double-click **`Install-Gemini-Gravity.command`** (or run it in Terminal). It installs `~/.local/bin/gemini-gravity` (`ggrav`), signs the binary for stable macOS TCC permissions, starts the `launchd` daemon (with the resident local console — double-click **`Open-Gravity-Console.command`** or run `ggrav ui` anytime), and runs `ggrav doctor`.
@@ -31,8 +38,8 @@ cd gemini-gravity
 
 1. **Gemini Settings → Connectors → Custom Apps → Local MCP**
    - **Name**: `gemini-gravity`
-   - **Command**: `~/.local/bin/gemini-gravity --transport stdio`
-2. **Gemini Settings → Skills** → Import `skills/gemini-gravity/SKILL.md` to enable the structured **Explore → Plan → Atomic Patch → PTY Verify** workflow (with automatic fallback across context compaction).
+   - **Command** *(Homebrew on Apple Silicon)*: `/opt/homebrew/opt/gemini-gravity/bin/gemini-gravity --transport stdio` *(Intel Homebrew: `/usr/local/opt/gemini-gravity/bin/gemini-gravity --transport stdio`; Script/Bundle install: `~/.local/bin/gemini-gravity --transport stdio`)*
+2. **Gemini Settings → Skills** → Import `SKILL.md` *(Homebrew: `/opt/homebrew/opt/gemini-gravity/share/gemini-gravity/skills/gemini-gravity/SKILL.md`; Source/Bundle: `skills/gemini-gravity/SKILL.md`)* to enable the high-density **Explore → Plan → Batch Atomic Patch → PTY Verify** workflow.
 
 ## Before vs. After
 

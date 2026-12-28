@@ -1440,9 +1440,10 @@
         <div class="install-card">
           <div class="install-header">
             <div class="install-tabs" role="tablist">
-              <button type="button" class="install-tab active" data-install="source" data-i18n="tabSource">源码一键安装 (Go 1.23+)</button>
+              <button type="button" class="install-tab active" data-install="brew" data-i18n="tabBrew">Homebrew 一键安装</button>
+              <button type="button" class="install-tab" data-install="source" data-i18n="tabSource">源码编译 (Go 1.23+)</button>
               <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.3.0)</button>
-              <button type="button" class="install-tab" data-install="connect" data-i18n="tabConnect">接入客户端 &amp; 复用 Claude MCP</button>
+              <button type="button" class="install-tab" data-install="connect" data-i18n="tabConnect">接入客户端 &amp; 本地控制台</button>
             </div>
             <div class="arch-group" id="arch-switcher">
               <button type="button" class="arch-btn active" data-arch="arm64">Apple Silicon (arm64)</button>
@@ -1623,7 +1624,8 @@
           m2: "秒搜 300+ 工具 · <=5 匹配直出 Schema",
           m3: "18–21s 真终端 + 刷屏日志智能脱水",
           m4: "空闲 < 25 MB · 常驻本地控制台 (ggrav ui)",
-          tabSource: "源码一键安装 (Go 1.23+)",
+          tabBrew: "Homebrew 一键安装",
+          tabSource: "源码编译 (Go 1.23+)",
           tabRelease: "免 Go 预编译包 (v0.3.0)",
           tabConnect: "接入客户端 & 本地控制台",
           copyBtn: "复制命令",
@@ -1663,6 +1665,7 @@
           m2: "300+ MCP tools · <=5 auto-inline Schema",
           m3: "18–21s PTYs + smart log dehydration",
           m4: "< 25 MB RAM · resident local console (ggrav ui)",
+          tabBrew: "Homebrew (macOS)",
           tabSource: "Build from Source (Go 1.23+)",
           tabRelease: "Prebuilt Bundle (v0.3.0)",
           tabConnect: "Connect & Local Console",
@@ -1899,7 +1902,7 @@
 
       var state = {
         lang: "zh",
-        installTab: "source",
+        installTab: "brew",
         arch: "arm64",
         demoTab: "hub",
         hubQuery: "",
@@ -1981,6 +1984,15 @@
 
       function getInstallPayload() {
         var isZh = state.lang === "zh";
+        if (state.installTab === "brew") {
+          return {
+            raw: "brew install zerovane/tap/gemini-gravity\nbrew services start gemini-gravity",
+            hint: isZh
+              ? "推荐方式（无需 Go 环境）：自动装好 gemini-gravity (ggrav)、随包 SKILL.md、后台常驻服务与本地可视化控制台 (ggrav ui)。"
+              : "Recommended (no Go needed): installs gemini-gravity (ggrav), bundled SKILL.md, launchd service & local console (ggrav ui).",
+            sha: "macOS Apple Silicon & Intel · zerovane/homebrew-tap (v0.3.0)"
+          };
+        }
         if (state.installTab === "source") {
           return {
             raw: "git clone https://github.com/zerovane/gemini-gravity.git\ncd gemini-gravity\n./scripts/install.sh",
@@ -2003,7 +2015,7 @@
           };
         }
         return {
-          raw: "# 1) Gemini Settings -> Connectors -> Custom Apps -> Local MCP\n~/.local/bin/gemini-gravity --transport stdio\n\n# 2) Reuse existing Claude Code / Cursor MCP servers & open resident local console\nln -sf ~/.claude.json ~/.gemini-gravity/mcp.json && ggrav ui",
+          raw: "# 1) Gemini Settings -> Connectors -> Custom Apps -> Local MCP (Homebrew path or ~/.local/bin)\n/opt/homebrew/opt/gemini-gravity/bin/gemini-gravity --transport stdio\n\n# 2) Reuse existing Claude Code / Cursor MCP servers & open resident local console\nln -sf ~/.claude.json ~/.gemini-gravity/mcp.json && ggrav ui",
           hint: isZh
             ? "同时在 Gemini Settings -> Skills 导入 skills/gemini-gravity/SKILL.md 开启批处理省步数与防 Compact 失忆闭环。"
             : "Also import skills/gemini-gravity/SKILL.md in Gemini Settings -> Skills for batch step-saving & compaction-proof checkpoints.",
