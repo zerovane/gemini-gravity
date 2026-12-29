@@ -8,6 +8,7 @@ description: Use gemini-gravity Codex-aligned local MCP tools for macOS workspac
 When working on local codebases, notes, spreadsheets, or terminal tasks through `gemini-gravity`, follow this disciplined workflow:
 
 ## 1. High-Density Exploration, Batch Reads & Multimodal Vision
+- **Keep ALL Local Workspace Tasks in Main Session (NEVER Delegate Local Paths to Subagents)**: Background subagents run in an isolated cloud environment with **zero** access to macOS `~` folders or `gemini-gravity` (and server-side subagent wakeup turns do not attach local desktop MCP handles). Never spawn background subagents to inspect, audit (e.g. multi-item `AGENTS.md` checks), or test local files — execute all local multi-file checks directly in the main conversation via `grep_files`, `read_file(paths_json)`, and `exec_command` (reserve subagents strictly for pure external web/cloud research).
 - Start with `list_dir` or `grep_files` (`context_lines: 3`, smart-case & hidden configs enabled). `grep_files` outputs an inline `[file_hashes]` block — pass that `file_hash` straight to `apply_patch` when context suffices.
 - **Batch multiple file reads into 1 step**: Pass `paths_json` (`'["a.go", {"path":"b.go","start_line":1,"end_line":120}]'`) to `read_file` (up to 20 files in 1 call).
 - **Local Visual Inspection**: Call `view_image(path)` (or `read_file` on `.png`/`.jpg`/`.gif`/`.webp`) to inspect local UI screenshots, charts, or design mocks directly.
@@ -19,7 +20,7 @@ When working on local codebases, notes, spreadsheets, or terminal tasks through 
 ## 3. Codex-Grade Atomic Patching (`apply_patch`) + Time Machine (`undo_patch`)
 - **Two flexible patch styles** (both automatically backed up in Change Time Machine before touching disk):
   1. **Codex Freeform Patch (`patch`)**: Pass `*** Begin Patch` ... `*** End Patch` (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`) with `@@` context hunks and `workdir`.
-  2. **Hash-Verified Structured Patch**: Pass `path`, `file_hash`, and `old_text`/`new_text` (or `edits_json` / `files_json` up to 20 files). Includes indentation-adaptive fuzzy matching so minor whitespace/tab differences resolve cleanly when unique.
+  2. **Hash-Verified Structured Patch**: Pass `file_path` (or `path`), `file_hash`, and `old_text`/`new_text` (or `edits_json` / `files_json` up to 20 files). Includes indentation-adaptive fuzzy matching so minor whitespace/tab differences resolve cleanly when unique.
 - **Patch + Test + Auto-Rollback in 1 step**: Pass `verify_cmd` and `rollback_on_fail: true` on `apply_patch` to verify builds/tests inline and auto-revert on failure. Use `undo_patch` anytime to list or restore snapshots.
 
 ## 4. Seatbelt-Protected PTY (`exec_command` & `write_stdin`)

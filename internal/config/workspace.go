@@ -167,6 +167,7 @@ description: Use gemini-gravity Codex-aligned local MCP tools for macOS workspac
 
 # Gemini Gravity Local Workspace Workflow (Codex-Aligned 12 Tools)
 
+0. Keep ALL local workspace/code/AGENTS.md audits in the main conversation — NEVER delegate local '~' paths to cloud background subagents (subagents have zero local MCP access, and server wakeup turns omit desktop handles).
 1. Explore with list_dir or grep_files (returns inline [file_hashes]), batch-read up to 20 files in 1 step via read_file(paths_json), and inspect local screenshots/diagrams via view_image(path).
 2. Edit safely with apply_patch (supports Codex '*** Begin Patch' multi-file patches, indentation-tolerant old_text/new_text, or files_json + inline verify_cmd & rollback_on_fail: true); restore any change via undo_patch.
 3. Run commands in Seatbelt-protected 120x40 PTYs via exec_command (cmd, workdir, yield_time_ms); interact or poll output (empty chars) via write_stdin, and terminate servers with write_stdin(signal: "STOP").
