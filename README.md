@@ -121,7 +121,7 @@ Dumping dozens of deeply nested schemas into an LLM context degrades tool-select
 | :--- | :--- | :--- | :--- |
 | `list_dir` | Fast | `readOnly` | Compact directory tree skipping `.git`, `node_modules`, and build folders (`list_dir`) |
 | `grep_files` | Slow | `readOnly` | Ripgrep search (`pattern`, `include`, `context_lines`) returning inline `file_hash` per matched file (`grep_files`) |
-| `read_file` | Fast | `readOnly` | Single-file (`file_path`, `offset`, `limit`) or 20-file `paths_json` batch reader + image auto-routing (`read_file`) |
+| `read_file` | Fast | `readOnly` | Single-file, `outline: true` AST/structural `[Lstart-Lend]` symbol outliner, or 20-file `paths_json` batch reader + image auto-routing (`fs_read`) |
 | `view_image` | Fast | `readOnly` | Load local `.png`/`.jpg`/`.gif`/`.webp` images (up to 8 MiB) as native multimodal MCP image blocks with dimensions |
 | `git_status_diff` | Fast | `readOnly` | Concise `git status --short` plus working-tree, `--cached`, `stat_only`, or single-file `target` diff |
 | `apply_patch` | Fast/Slow | Write | 4-tier indentation-adaptive fuzzy patching + Codex `*** Begin Patch` freeform grammar + `files_json` + inline `verify_cmd` (`apply_patch`) |
@@ -137,6 +137,7 @@ Dumping dozens of deeply nested schemas into an LLM context degrades tool-select
 All runtime state lives under `~/.gemini-gravity/` (`0700`). Both **`config.json`** and **`mcp.json`** (including symlinked files) **auto-reload on `mtime` changes** — edit and save without restarting the daemon:
 
 - **`~/.gemini-gravity/config.json`**: `allowed_roots` (defaults to `~/Documents` and `~/Projects`), `deny_path_patterns`, `deny_command_patterns`, payload caps, and lane timeouts.
+- **`~/.gemini-gravity/AGENTS.md`** *(optional)*: Global instructions auto-injected once per active session (or whenever edited on disk, redacted & capped at 8 KiB) — symlink `ln -sf ~/.codex/AGENTS.md ~/.gemini-gravity/AGENTS.md` to share one global rule file across Codex, Claude Code, and Gemini.
 - **`~/.gemini-gravity/mcp.json`**: Standard `mcpServers` format:
 
 ```json

@@ -442,8 +442,8 @@ func (p *Provider) handleRun(ctx context.Context, args map[string]any) (*protoco
 	if status == "running" {
 		header += "(promoted to async background PTY — call write_stdin with session_id and cursor to poll output)\n"
 	}
-	if exitCode != 0 && strings.Contains(cleaned, "Operation not permitted") {
-		header += "[gravity seatbelt: macOS kernel sandbox blocked a write outside allowed_roots — enable the target folder in 'ggrav ui' or via 'ggrav allow <dir>']\n"
+	if status == "exited" {
+		header += seatbeltDiagnosticHint(cleaned, exitCode)
 	}
 	return protocol.TextResult(header+cleaned, meta), nil
 }
@@ -514,7 +514,20 @@ func (p *Provider) handleWait(ctx context.Context, args map[string]any) (*protoc
 			meta["active_process"] = diag
 		}
 	}
+	if status == "exited" {
+		header += seatbeltDiagnosticHint(cleaned, exitCode)
+	}
 	return protocol.TextResult(header+cleaned, meta), nil
+}
+
+func seatbeltDiagnosticHint(output string, exitCode int) string {
+	if exitCode == 0 || !strings.Contains(output, "Operation not permitted") {
+		return ""
+	}
+	if strings.Contains(output, "sandbox_apply") || strings.Contains(output, "sandbox-exec:") {
+		return "[gravity seatbelt: inner tool tried to nest macOS sandbox-exec (forbidden by Darwin kernel) — re-run with '--disable-sandbox' (e.g. 'swift build --disable-sandbox' or 'swift test --disable-sandbox')]\n"
+	}
+	return "[gravity seatbelt: macOS kernel sandbox blocked a write outside allowed_roots — enable the target folder in 'ggrav ui' or via 'ggrav allow <dir>']\n"
 }
 
 func (p *Provider) handleWriteStdin(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {

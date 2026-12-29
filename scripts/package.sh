@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${1:-v0.4.0}"
+VERSION="${1:-v0.4.1}"
 SEMVER="${VERSION#v}"
 DIST_DIR="${REPO_DIR}/dist"
 

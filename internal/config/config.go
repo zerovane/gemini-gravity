@@ -161,6 +161,7 @@ type Paths struct {
 	MCPCacheFile   string
 	UITokenFile    string
 	CheckpointFile string
+	AgentsMDFile   string
 }
 
 // IsSandboxedHome reports whether dir is an isolated client command sandbox home
@@ -211,6 +212,7 @@ func ResolvePaths() Paths {
 		MCPCacheFile:   filepath.Join(base, "cache", "mcp_tools.json"),
 		UITokenFile:    filepath.Join(base, "run", "ui.token"),
 		CheckpointFile: filepath.Join(base, "run", "checkpoint.json"),
+		AgentsMDFile:   filepath.Join(base, "AGENTS.md"),
 	}
 }
 

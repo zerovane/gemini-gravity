@@ -1,20 +1,28 @@
 package pty
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"gemini-gravity/internal/config"
 )
 
-const sandboxExecBin = "/usr/bin/sandbox-exec"
+const (
+	sandboxExecBin = "/usr/bin/sandbox-exec"
+	getconfBin     = "/usr/bin/getconf"
+)
 
 var (
 	seatbeltOnce      sync.Once
 	seatbeltSupported bool
+
+	darwinDirsOnce sync.Once
+	darwinDirs     []string
 )
 
 // SeatbeltAvailable probes once whether macOS /usr/bin/sandbox-exec can initialize a profile
@@ -31,6 +39,48 @@ func SeatbeltAvailable() bool {
 	return seatbeltSupported
 }
 
+// isSafeDarwinScratchDir validates that a temp/cache directory resolved from getconf or os.TempDir()
+// resides strictly inside macOS system scratch hierarchies (/var/folders or /tmp), preventing a
+// modified $TMPDIR from widening write access into arbitrary user home directories.
+func isSafeDarwinScratchDir(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	clean := filepath.ToSlash(filepath.Clean(p))
+	return clean == "/tmp" ||
+		clean == "/private/tmp" ||
+		strings.HasPrefix(clean, "/tmp/") ||
+		strings.HasPrefix(clean, "/private/tmp/") ||
+		strings.HasPrefix(clean, "/var/folders/") ||
+		strings.HasPrefix(clean, "/private/var/folders/")
+}
+
+func resolveDarwinUserScratchDirs() []string {
+	darwinDirsOnce.Do(func() {
+		var dirs []string
+		if td := os.TempDir(); isSafeDarwinScratchDir(td) {
+			dirs = append(dirs, filepath.Clean(td))
+		}
+		if _, err := os.Stat(getconfBin); err == nil {
+			for _, key := range []string{"DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR"} {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				out, runErr := exec.CommandContext(ctx, getconfBin, key).Output()
+				cancel()
+				if runErr != nil {
+					continue
+				}
+				val := strings.TrimSpace(string(out))
+				if isSafeDarwinScratchDir(val) {
+					dirs = append(dirs, filepath.Clean(val))
+				}
+			}
+		}
+		darwinDirs = dirs
+	})
+	return darwinDirs
+}
+
 func escapeSeatbeltString(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
@@ -39,7 +89,7 @@ func escapeSeatbeltString(s string) string {
 
 // buildSeatbeltWriteFenceProfile constructs a macOS Seatbelt profile that permits normal
 // process execution and reads while restricting filesystem writes strictly to allowedRoots,
-// PTY character devices, /tmp, and standard compiler/package caches.
+// PTY character devices, /tmp, per-user Darwin compiler temp/cache dirs, and standard package caches.
 func buildSeatbeltWriteFenceProfile(allowedRoots []string) string {
 	var sb strings.Builder
 	sb.WriteString("(version 1)\n")
@@ -77,9 +127,14 @@ func buildSeatbeltWriteFenceProfile(allowedRoots []string) string {
 		}
 	}
 
+	for _, d := range resolveDarwinUserScratchDirs() {
+		addSubpath(d)
+	}
+
 	home := config.RealUserHomeDir()
 	if home != "" && home != "/" {
 		addSubpath(filepath.Join(home, "Library", "Caches"))
+		addSubpath(filepath.Join(home, "Library", "org.swift.swiftpm"))
 		addSubpath(filepath.Join(home, ".cache"))
 		addSubpath(filepath.Join(home, "go", "pkg", "mod", "cache"))
 	}

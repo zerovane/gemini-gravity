@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>gemini-gravity — Give Gemini for macOS Real Local Gravity</title>
-  <meta name="description" content="Zero-dependency Go host-bridge & local/remote MCP Hub for Gemini on macOS (v0.4.0): multi-file atomic patching with inline verify_cmd, 18-21s persistent PTYs with smart log dehydration, 2-step inline-schema MCP Hub, turn-step watermark & compaction-proof checkpoints, and resident local console.">
+  <meta name="description" content="Zero-dependency Go host-bridge & local/remote MCP Hub for Gemini on macOS (v0.4.1): multi-file atomic patching with inline verify_cmd, 18-21s persistent PTYs with smart log dehydration, 2-step inline-schema MCP Hub, turn-step watermark & compaction-proof checkpoints, and resident local console.">
   <style>
     :root {
       /* Crisp Daylight Light Palette (Linear / Raycast Light inspired) */
@@ -1375,7 +1375,7 @@
           </svg>
         </span>
         <span>gemini-gravity</span>
-        <span class="version-pill">v0.4.0</span>
+        <span class="version-pill">v0.4.1</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -1442,7 +1442,7 @@
             <div class="install-tabs" role="tablist">
               <button type="button" class="install-tab active" data-install="brew" data-i18n="tabBrew">Homebrew 一键安装</button>
               <button type="button" class="install-tab" data-install="source" data-i18n="tabSource">源码编译 (Go 1.23+)</button>
-              <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.4.0)</button>
+              <button type="button" class="install-tab" data-install="release" data-i18n="tabRelease">免 Go 预编译包 (v0.4.1)</button>
               <button type="button" class="install-tab" data-install="connect" data-i18n="tabConnect">接入客户端 &amp; 本地控制台</button>
             </div>
             <div class="arch-group" id="arch-switcher">
@@ -1508,7 +1508,7 @@
         <div class="sec-head">
           <div class="sec-tag">INTERACTIVE WORKBENCH</div>
           <h2 class="sec-title" data-i18n="demoTitle">四大核心能力交互式终端演练</h2>
-          <p class="sec-desc" data-i18n="demoDesc">体验 v0.4.0 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。</p>
+          <p class="sec-desc" data-i18n="demoDesc">体验 v0.4.1 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。</p>
         </div>
 
         <div class="workbench">
@@ -1521,7 +1521,7 @@
             <div class="wb-win-title">gemini-gravity — launchd host-bridge — zsh (120×40)</div>
             <div class="wb-status-pill">
               <span class="eyebrow-dot"></span>
-              <span id="wb-bridge-pill">v0.4.0 · 0% CPU · socket 0600</span>
+              <span id="wb-bridge-pill">v0.4.1 · 0% CPU · socket 0600</span>
             </div>
           </div>
 
@@ -1601,7 +1601,7 @@
       </div>
       <div class="footer-links">
         <a href="https://github.com/zerovane/gemini-gravity" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/zerovane/gemini-gravity/releases/latest" target="_blank" rel="noopener noreferrer">Releases (v0.4.0)</a>
+        <a href="https://github.com/zerovane/gemini-gravity/releases/latest" target="_blank" rel="noopener noreferrer">Releases (v0.4.1)</a>
         <a href="https://linux.do/" target="_blank" rel="noopener noreferrer">LINUX DO</a>
       </div>
     </div>
@@ -1626,7 +1626,7 @@
           m4: "空闲 < 25 MB · 常驻本地控制台 (ggrav ui)",
           tabBrew: "Homebrew 一键安装",
           tabSource: "源码编译 (Go 1.23+)",
-          tabRelease: "免 Go 预编译包 (v0.4.0)",
+          tabRelease: "免 Go 预编译包 (v0.4.1)",
           tabConnect: "接入客户端 & 本地控制台",
           copyBtn: "复制命令",
           copiedBtn: "✓ 已复制",
@@ -1639,8 +1639,8 @@
           cap3D: "跨 25s 后台常驻 PTY，折叠刷屏日志并保留完整报错",
           cap4T: "多文件事务补丁 & 内联自测",
           cap4D: "grep_files 直出指纹，verify_cmd 失败自动回滚",
-          demoTitle: "四大核心能力交互式终端演练 (v0.4.0)",
-          demoDesc: "体验 v0.4.0 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。",
+          demoTitle: "四大核心能力交互式终端演练 (v0.4.1)",
+          demoDesc: "体验 v0.4.1 从 hub_list 自动内联 Schema 直调远程接口、18s 同步窗口 + 智能脱水跨超时编译、多文件事务补丁内联 verify_cmd 自测，到第 18 步水位预警 + 跨轮断点账本防 Compact 失忆的完整纯本地工程闭环。",
           dTab1: "<1ms 2 步直达总机",
           dTab2: "18–21s 真终端 & 日志脱水",
           dTab3: "多文件事务补丁 & 内联自测",
@@ -1667,7 +1667,7 @@
           m4: "< 25 MB RAM · resident local console (ggrav ui)",
           tabBrew: "Homebrew (macOS)",
           tabSource: "Build from Source (Go 1.23+)",
-          tabRelease: "Prebuilt Bundle (v0.4.0)",
+          tabRelease: "Prebuilt Bundle (v0.4.1)",
           tabConnect: "Connect & Local Console",
           copyBtn: "Copy",
           copiedBtn: "✓ Copied",
@@ -1680,8 +1680,8 @@
           cap3D: "Past 25s wall · folds boilerplate, keeps 100% errors",
           cap4T: "Batch Patch & Inline Verify",
           cap4D: "grep_files inline hash · verify_cmd auto-rollback",
-          demoTitle: "Interactive macOS Terminal Workbench (v0.4.0)",
-          demoDesc: "Explore v0.4.0's inline-schema MCP Hub fast-path, 18s sync PTY window + smart log dehydration past 25s, transactional multi-file apply_patch + inline verify_cmd, and Step-18 watermark + compaction-proof checkpoint ledger.",
+          demoTitle: "Interactive macOS Terminal Workbench (v0.4.1)",
+          demoDesc: "Explore v0.4.1's inline-schema MCP Hub fast-path, 18s sync PTY window + smart log dehydration past 25s, transactional multi-file apply_patch + inline verify_cmd, and Step-18 watermark + compaction-proof checkpoint ledger.",
           dTab1: "<1ms 2-Step MCP Hub",
           dTab2: "18–21s PTY & Dehydration",
           dTab3: "Batch Patch & Verify",
@@ -1707,7 +1707,7 @@
           schema: '{\n  "server": "github",\n  "transport": "Streamable HTTP (2025-03-26 · scutil System Proxy · Shell ${GITHUB_TOKEN})",\n  "tool": "get_latest_release",\n  "inputSchema": {\n    "type": "object",\n    "required": ["owner", "repo"],\n    "properties": {\n      "owner": { "type": "string", "description": "Repository owner" },\n      "repo":  { "type": "string", "description": "Repository name" }\n    }\n  }\n}',
           callArgs: '{"owner":"zerovane","repo":"gemini-gravity"}',
           callMeta: "HTTP 200 OK · Streamable HTTP · Mcp-Session-Id: sess_9f3a2c · proxy: 127.0.0.1:7890 · 184 ms",
-          callResult: '{\n  "tag_name": "v0.4.0",\n  "name": "v0.4.0 — High-Density Step-Saver, Anti-Compaction Ledger & Resident Local Console",\n  "target_commitish": "main",\n  "published_at": "2026-12-28T04:00:00Z",\n  "assets": [\n    { "name": "gemini-gravity-v0.4.0-darwin-arm64.tar.gz" },\n    { "name": "gemini-gravity-v0.4.0-darwin-amd64.tar.gz" },\n    { "name": "checksums.txt" }\n  ]\n}'
+          callResult: '{\n  "tag_name": "v0.4.1",\n  "name": "v0.4.1 — High-Density Step-Saver, Anti-Compaction Ledger & Resident Local Console",\n  "target_commitish": "main",\n  "published_at": "2026-12-28T04:00:00Z",\n  "assets": [\n    { "name": "gemini-gravity-v0.4.1-darwin-arm64.tar.gz" },\n    { "name": "gemini-gravity-v0.4.1-darwin-amd64.tar.gz" },\n    { "name": "checksums.txt" }\n  ]\n}'
         },
         {
           name: "chrome-devtools",
@@ -1990,7 +1990,7 @@
             hint: isZh
               ? "推荐方式（无需 Go 环境）：自动装好 gemini-gravity (ggrav)、随包 SKILL.md、后台常驻服务与本地可视化控制台 (ggrav ui)。"
               : "Recommended (no Go needed): installs gemini-gravity (ggrav), bundled SKILL.md, launchd service & local console (ggrav ui).",
-            sha: "macOS Apple Silicon & Intel · zerovane/homebrew-tap (v0.4.0)"
+            sha: "macOS Apple Silicon & Intel · zerovane/homebrew-tap (v0.4.1)"
           };
         }
         if (state.installTab === "source") {
@@ -2004,10 +2004,10 @@
         }
         if (state.installTab === "release") {
           var isArm = state.arch === "arm64";
-          var pkg = isArm ? "gemini-gravity-v0.4.0-darwin-arm64" : "gemini-gravity-v0.4.0-darwin-amd64";
-          var sha = "v0.4.0 · SHA-256 verified via checksums.txt in GitHub Releases";
+          var pkg = isArm ? "gemini-gravity-v0.4.1-darwin-arm64" : "gemini-gravity-v0.4.1-darwin-amd64";
+          var sha = "v0.4.1 · SHA-256 verified via checksums.txt in GitHub Releases";
           return {
-            raw: "curl -fsSL https://github.com/zerovane/gemini-gravity/releases/download/v0.4.0/" + pkg + ".tar.gz | tar -xz\n./" + pkg + "/Install-Gemini-Gravity.command",
+            raw: "curl -fsSL https://github.com/zerovane/gemini-gravity/releases/download/v0.4.1/" + pkg + ".tar.gz | tar -xz\n./" + pkg + "/Install-Gemini-Gravity.command",
             hint: isZh
               ? "无需安装 Go 环境；压缩包内含 Install-Gemini-Gravity.command 与双击即开的 Open-Gravity-Console.command。"
               : "No Go toolchain needed; bundle includes Install-Gemini-Gravity.command and Open-Gravity-Console.command.",
@@ -2076,7 +2076,7 @@
         var pill = document.getElementById("wb-bridge-pill");
         pill.textContent = (state.demoTab === "bridge" && state.compacted)
           ? "fallback · FIFO 0700 + checkpoint"
-          : "v0.4.0 · 0% CPU · socket 0600";
+          : "v0.4.1 · 0% CPU · socket 0600";
 
         if (state.demoTab === "hub") renderHubDemo(isZh);
         else if (state.demoTab === "pty") renderPtyDemo(isZh);

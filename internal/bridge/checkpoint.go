@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"gemini-gravity/internal/policy"
 	"gemini-gravity/internal/protocol"
 )
 
@@ -27,12 +30,19 @@ func IsInternalUIContext(ctx context.Context) bool {
 	return v
 }
 
-const checkpointMaxAge = 12 * time.Hour
+const (
+	checkpointMaxAge       = 12 * time.Hour
+	agentsSessionIdleGap   = 15 * time.Minute
+	maxGlobalAgentsMDBytes = 8 * 1024
+)
 
-// StepTracker tracks single-turn tool step watermarks and persists compaction-proof task checkpoints.
+// StepTracker tracks single-turn tool step watermarks, global AGENTS.md rules, and compaction-proof checkpoints.
 type StepTracker struct {
-	mu             sync.Mutex
-	checkpointFile string
+	mu                    sync.Mutex
+	checkpointFile        string
+	agentsMDFile          string
+	lastAgentsHash        string
+	pendingAgentsReinject bool
 
 	turnNumber       int
 	turnSteps        int
@@ -81,10 +91,24 @@ func (t *StepTracker) loadFromDiskLocked() {
 	t.savedTurn = 0
 }
 
-// SetNowForTest allows deterministic gap testing without sleeping.
+// SetAgentsMDFile configures the global ~/.gemini-gravity/AGENTS.md path (follows symlinks).
+func (t *StepTracker) SetAgentsMDFile(path string) {
+	t.mu.Lock()
+	t.agentsMDFile = strings.TrimSpace(path)
+	t.mu.Unlock()
+}
+
+// SetNowForTest allows deterministic turn-gap testing without sleeping.
 func (t *StepTracker) ForceIdleGap() {
 	t.mu.Lock()
 	t.lastCallEnd = time.Now().Add(-10 * time.Minute)
+	t.mu.Unlock()
+}
+
+// ForceSessionIdleGap simulates a >=15m session idle boundary for global AGENTS.md re-injection tests.
+func (t *StepTracker) ForceSessionIdleGap() {
+	t.mu.Lock()
+	t.lastCallEnd = time.Now().Add(-20 * time.Minute)
 	t.mu.Unlock()
 }
 
@@ -92,6 +116,9 @@ func (t *StepTracker) BeginStep(turnGapSec int) (int, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if !t.lastCallEnd.IsZero() {
+		if time.Since(t.lastCallEnd) >= agentsSessionIdleGap {
+			t.pendingAgentsReinject = true
+		}
 		gap := time.Duration(turnGapSec) * time.Second
 		if gap <= 0 {
 			gap = 45 * time.Second
@@ -270,10 +297,47 @@ func (t *StepTracker) SnapshotStats(warnThreshold int) map[string]any {
 		"total_steps_saved":   t.totalStepsSaved,
 		"pending_turn_reset":  t.pendingTurnReset,
 	}
+	if t.lastAgentsHash != "" {
+		out["global_agents_md_hash"] = t.lastAgentsHash
+	}
 	if t.active != nil {
 		copyCP := *t.active
 		copyCP.RecentFiles = append([]string(nil), t.active.RecentFiles...)
 		out["active_checkpoint"] = &copyCP
 	}
 	return out
+}
+
+// ConsumeGlobalRules reads ~/.gemini-gravity/AGENTS.md (following symlinks such as -> ~/.codex/AGENTS.md)
+// and returns an 8 KiB-capped, secret-redacted rule block once per session (>=15m idle gap or fresh boot)
+// or immediately whenever the file's SHA-256 content hash changes on disk.
+func (t *StepTracker) ConsumeGlobalRules() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.agentsMDFile == "" {
+		return ""
+	}
+	data, err := os.ReadFile(t.agentsMDFile)
+	if err != nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	hash := hex.EncodeToString(sum[:8])
+	if t.lastAgentsHash != "" && t.lastAgentsHash == hash && !t.pendingAgentsReinject {
+		return ""
+	}
+	t.lastAgentsHash = hash
+	t.pendingAgentsReinject = false
+
+	sanitized := policy.SanitizeText(trimmed)
+	body, _ := policy.TruncatePayload(sanitized, maxGlobalAgentsMDBytes)
+	var sb strings.Builder
+	sb.WriteString("[gravity: global_agents_md (~/.gemini-gravity/AGENTS.md)]\n")
+	sb.WriteString(body)
+	sb.WriteString("\n========================================\n\n")
+	return sb.String()
 }

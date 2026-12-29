@@ -9,8 +9,8 @@ When working on local codebases, notes, spreadsheets, or terminal tasks through 
 
 ## 1. High-Density Exploration, Batch Reads & Multimodal Vision
 - **Keep ALL Local Workspace Tasks in Main Session (NEVER Delegate Local Paths to Subagents)**: Background subagents run in an isolated cloud environment with **zero** access to macOS `~` folders or `gemini-gravity` (and server-side subagent wakeup turns do not attach local desktop MCP handles). Never spawn background subagents to inspect, audit (e.g. multi-item `AGENTS.md` checks), or test local files — execute all local multi-file checks directly in the main conversation via `grep_files`, `read_file(paths_json)`, and `exec_command` (reserve subagents strictly for pure external web/cloud research).
-- Start with `list_dir` or `grep_files` (`context_lines: 3`, smart-case & hidden configs enabled). `grep_files` outputs an inline `[file_hashes]` block — pass that `file_hash` straight to `apply_patch` when context suffices.
-- **Batch multiple file reads into 1 step**: Pass `paths_json` (`'["a.go", {"path":"b.go","start_line":1,"end_line":120}]'`) to `read_file` (up to 20 files in 1 call).
+- Start with `list_dir` (which also flags workspace `AGENTS.md` / `CLAUDE.md` rules) or `grep_files` (`context_lines: 3`, smart-case & hidden configs enabled). `grep_files` outputs an inline `[file_hashes]` block — pass that `file_hash` straight to `apply_patch` when context suffices.
+- **Fast Zero-Index Symbol Outlines & 20-File Batch Reads**: Pass `outline: true` to `read_file` on large `.go`, `.py`, `.ts`, `.js`, `.swift`, `.rs`, `.java`, `.c`/`.cpp`, or `.md` files to inspect `[Lstart-Lend]` symbol skeletons + `file_hash` before slicing target lines, and pass `paths_json` (`'["a.go", {"path":"b.go","outline":true}]'`) to batch-read up to 20 files in 1 step.
 - **Local Visual Inspection**: Call `view_image(path)` (or `read_file` on `.png`/`.jpg`/`.gif`/`.webp`) to inspect local UI screenshots, charts, or design mocks directly.
 - Use `git_status_diff` (`stat_only: true` or `target: "path"`) to inspect Git working-tree state.
 

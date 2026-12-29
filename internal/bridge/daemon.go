@@ -57,6 +57,7 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 	hubProv := mcphub.NewProvider(guard, mcpCfg, paths.MCPCacheFile)
 	hubProv.SetConfigFile(paths.MCPConfigFile)
 	tracker := NewStepTracker(paths.CheckpointFile)
+	tracker.SetAgentsMDFile(paths.AgentsMDFile)
 	fsProv.SetCheckpointStore(tracker)
 
 	r := &Router{
@@ -451,9 +452,17 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 			prependCP = ""
 		}
 		if len(res.Content) > 0 && res.Content[0].Type == "text" {
+			globalRules := ""
+			if !res.IsError {
+				globalRules = r.tracker.ConsumeGlobalRules()
+			}
 			if prependCP != "" {
 				res.Content[0].Text = prependCP + res.Content[0].Text
 				res.Meta["checkpoint_injected"] = true
+			}
+			if globalRules != "" {
+				res.Content[0].Text = globalRules + res.Content[0].Text
+				res.Meta["global_rules_injected"] = true
 			}
 			if appendWarn != "" {
 				res.Content[0].Text += appendWarn

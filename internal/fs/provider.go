@@ -43,6 +43,7 @@ var defaultIgnoredDirs = map[string]bool{
 
 type treeCacheEntry struct {
 	text      string
+	rules     []string
 	expiresAt time.Time
 }
 
@@ -132,7 +133,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 		},
 		{
 			Name:        "read_file",
-			Description: "Read one file (via path) or up to 20 files/line-ranges in 1 step (via paths_json). Returns numbered lines, total_lines, and 12-char file_hash (or multimodal image block for image files).",
+			Description: "Read one file (via path) or up to 20 files/line-ranges in 1 step (via paths_json). Supports outline=true for fast AST/structural [Lstart-Lend] symbol skeletons, numbered lines, 12-char file_hash, and multimodal image loading.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -142,7 +143,8 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 					"start_line": map[string]any{"type": "integer", "description": "1-indexed start line (default 1; alias: offset)"},
 					"end_line":   map[string]any{"type": "integer", "description": "1-indexed inclusive end line (default start_line + 199)"},
 					"limit":      map[string]any{"type": "integer", "description": "Optional line count when end_line is omitted"},
-					"paths_json": map[string]any{"type": "string", "description": "Optional JSON array of paths [\"a.go\",\"b.go\"] or [{\"path\":\"a.go\",\"start_line\":1,\"end_line\":120}] to batch-read up to 20 files in 1 step"},
+					"outline":    map[string]any{"type": "boolean", "description": "Return a zero-index structural symbol outline ([Lstart-Lend] types, functions, classes, methods, or Markdown headings) + file_hash instead of raw lines"},
+					"paths_json": map[string]any{"type": "string", "description": "Optional JSON array of paths [\"a.go\",\"b.go\"] or [{\"path\":\"a.go\",\"start_line\":1,\"end_line\":120},{\"path\":\"b.go\",\"outline\":true}] to batch-read up to 20 files in 1 step"},
 				},
 			},
 		},
@@ -267,7 +269,11 @@ func (p *Provider) handleTree(args map[string]any) (*protocol.ToolResult, error)
 	p.cacheMu.Lock()
 	if entry, ok := p.treeCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
 		p.cacheMu.Unlock()
-		return protocol.TextResult(entry.text, map[string]any{"cached": true, "path": resolved}), nil
+		cachedMeta := map[string]any{"cached": true, "path": resolved}
+		if len(entry.rules) > 0 {
+			cachedMeta["workspace_rules"] = entry.rules
+		}
+		return protocol.TextResult(entry.text, cachedMeta), nil
 	}
 	p.cacheMu.Unlock()
 
@@ -316,6 +322,10 @@ func (p *Provider) handleTree(args map[string]any) (*protocol.ToolResult, error)
 	if truncated {
 		sb.WriteString(fmt.Sprintf("... [capped at %d entries; narrow path or increase max_entries]\n", maxEntries))
 	}
+	ruleFiles := detectWorkspaceRuleFiles(resolved)
+	if len(ruleFiles) > 0 {
+		sb.WriteString(fmt.Sprintf("[workspace_rules: found %s — call read_file on it to follow repository rules]\n", strings.Join(ruleFiles, ", ")))
+	}
 
 	out := sb.String()
 	now := time.Now()
@@ -330,14 +340,18 @@ func (p *Provider) handleTree(args map[string]any) (*protocol.ToolResult, error)
 			p.treeCache = make(map[string]treeCacheEntry)
 		}
 	}
-	p.treeCache[cacheKey] = treeCacheEntry{text: out, expiresAt: now.Add(5 * time.Second)}
+	p.treeCache[cacheKey] = treeCacheEntry{text: out, rules: ruleFiles, expiresAt: now.Add(5 * time.Second)}
 	p.cacheMu.Unlock()
 
-	return protocol.TextResult(out, map[string]any{
+	meta := map[string]any{
 		"path":      resolved,
 		"entries":   count,
 		"truncated": truncated,
-	}), nil
+	}
+	if len(ruleFiles) > 0 {
+		meta["workspace_rules"] = ruleFiles
+	}
+	return protocol.TextResult(out, meta), nil
 }
 
 func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*protocol.ToolResult, error) {
@@ -567,13 +581,25 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 	return protocol.TextResult(outWithHashes, meta), nil
 }
 
+func detectWorkspaceRuleFiles(dir string) []string {
+	var found []string
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err == nil && !fi.IsDir() && fi.Size() > 0 {
+			found = append(found, name)
+		}
+	}
+	return found
+}
+
 type batchReadItem struct {
 	Path      string `json:"path"`
 	StartLine int    `json:"start_line"`
 	EndLine   int    `json:"end_line"`
+	Outline   bool   `json:"outline"`
 }
 
-func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasDefaultEnd bool) ([]batchReadItem, bool, error) {
+func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasDefaultEnd, defaultOutline bool) ([]batchReadItem, bool, error) {
 	raw, has := args["paths_json"]
 	if !has {
 		raw, has = args["paths"]
@@ -614,7 +640,7 @@ func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasD
 			if hasDefaultEnd {
 				en = defaultEnd
 			}
-			items = append(items, batchReadItem{Path: ev, StartLine: st, EndLine: en})
+			items = append(items, batchReadItem{Path: ev, StartLine: st, EndLine: en, Outline: defaultOutline})
 		case map[string]any:
 			p := strArg(ev, "path")
 			if strings.TrimSpace(p) == "" {
@@ -624,12 +650,20 @@ func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasD
 			if st < 1 {
 				st = 1
 			}
+			_, hasStartKey := ev["start_line"]
+			_, hasEndKey := ev["end_line"]
 			defEn := st + 199
-			if _, ok := ev["start_line"]; !ok && hasDefaultEnd {
+			if !hasStartKey && hasDefaultEnd {
 				defEn = defaultEnd
 			}
 			en := intArg(ev, "end_line", defEn)
-			items = append(items, batchReadItem{Path: p, StartLine: st, EndLine: en})
+			itemOutline := defaultOutline
+			if _, hasOutlineKey := ev["outline"]; hasOutlineKey {
+				itemOutline = boolArg(ev, "outline", false)
+			} else if hasStartKey || hasEndKey {
+				itemOutline = false
+			}
+			items = append(items, batchReadItem{Path: p, StartLine: st, EndLine: en, Outline: itemOutline})
 		default:
 			return nil, true, fmt.Errorf("paths_json[%d]: expected string path or object", idx)
 		}
@@ -689,6 +723,55 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 	}, nil
 }
 
+func (p *Provider) readOneOutline(rawPath string) (string, map[string]any, error) {
+	resolved, err := p.guard.ResolvePath(rawPath, "")
+	if err != nil {
+		return "", nil, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", nil, fmt.Errorf("read failed: %v", err)
+	}
+	if info.IsDir() {
+		return "", nil, fmt.Errorf("%s is a directory; use list_dir instead", resolved)
+	}
+	if info.Size() > maxReadableFileBytes {
+		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use grep_files or exec_command to inspect slices", resolved, info.Size())
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return "", nil, fmt.Errorf("read failed: %v", err)
+	}
+	fileHash := shortHash(data)
+	if isBinarySample(data) {
+		txt := fmt.Sprintf("# %s (binary file, %d bytes, file_hash=%s)\nBinary content omitted; use exec_command (e.g. file/xxd/sqlite3) if inspection is required.\n", resolved, len(data), fileHash)
+		return txt, map[string]any{"path": resolved, "file_hash": fileHash, "binary": true, "size_bytes": len(data)}, nil
+	}
+	total := len(strings.Split(string(data), "\n"))
+	symbols, lang := BuildSymbolOutline(resolved, data)
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("# %s (outline: %d symbols, %d lines, file_hash=%s)\n", resolved, len(symbols), total, fileHash))
+	if len(symbols) == 0 {
+		sb.WriteString("(no structural symbols detected — call read_file with start_line/end_line to read raw lines)\n")
+	} else {
+		for _, sym := range symbols {
+			sb.WriteString(sym + "\n")
+		}
+	}
+	meta := map[string]any{
+		"path":         resolved,
+		"file_hash":    fileHash,
+		"total_lines":  total,
+		"outline":      true,
+		"symbol_count": len(symbols),
+	}
+	if lang != "" {
+		meta["language"] = lang
+	}
+	return sb.String(), meta, nil
+}
+
 func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error) {
 	defaultStart := firstIntArg(args, 1, "start_line", "offset")
 	if defaultStart < 1 {
@@ -702,8 +785,9 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 			hasDefaultEnd = true
 		}
 	}
+	defaultOutline := boolArg(args, "outline", false)
 
-	batchItems, hasBatch, batchErr := parseBatchReadItems(args, defaultStart, defaultEnd, hasDefaultEnd)
+	batchItems, hasBatch, batchErr := parseBatchReadItems(args, defaultStart, defaultEnd, hasDefaultEnd, defaultOutline)
 	if batchErr != nil {
 		return protocol.ErrorResult(batchErr.Error()), nil
 	}
@@ -714,7 +798,16 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 			if idx > 0 {
 				sb.WriteByte('\n')
 			}
-			txt, meta, err := p.readOneSlice(item.Path, item.StartLine, item.EndLine)
+			var (
+				txt  string
+				meta map[string]any
+				err  error
+			)
+			if item.Outline {
+				txt, meta, err = p.readOneOutline(item.Path)
+			} else {
+				txt, meta, err = p.readOneSlice(item.Path, item.StartLine, item.EndLine)
+			}
 			if err != nil {
 				return protocol.ErrorResult(fmt.Sprintf("paths_json[%d] (%s): %v", idx, item.Path, err)), nil
 			}
@@ -738,6 +831,13 @@ func (p *Provider) handleRead(args map[string]any) (*protocol.ToolResult, error)
 	rawPath := firstNonEmptyStr(args, "path", "file_path")
 	if imgRes, handled := p.tryReadSingleImage(rawPath); handled {
 		return imgRes, nil
+	}
+	if defaultOutline {
+		txt, meta, err := p.readOneOutline(rawPath)
+		if err != nil {
+			return protocol.ErrorResult(err.Error()), nil
+		}
+		return protocol.TextResult(txt, meta), nil
 	}
 	txt, meta, err := p.readOneSlice(rawPath, defaultStart, defaultEnd)
 	if err != nil {

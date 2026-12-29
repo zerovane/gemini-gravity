@@ -117,7 +117,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | `list_dir` | Fast | 只读 | 输出跳过 `.git`、`node_modules` 与构建产物的紧凑目录树（兼容 `list_dir`） |
 | `grep_files` | Slow | 只读 | 高速代码/笔记检索（支持 `pattern`、`include`、`context_lines`），直出 `file_hash`（兼容 `grep_files`） |
-| `read_file` | Fast | 只读 | 单文件（`file_path`、`offset`、`limit`）或 `paths_json` 最多 20 文件单步批读，遇图片自动多模态直读（兼容 `read_file`） |
+| `read_file` | Fast | 只读 | 单文件、`outline: true` 零索引 AST/结构化符号骨架（`[L起-L止]`）或 `paths_json` 20 文件单步批读，图片自动多模态直读（兼容 `fs_read`） |
 | `view_image` | Fast | 只读 | 原生读取本地 `.png`/`.jpg`/`.gif`/`.webp` 截图或设计稿（上限 8 MiB），返回带宽高尺寸的多模态图片块 |
 | `git_status_diff` | Fast | 只读 | 查看 `git status --short` 及全局统计（`stat_only`）、单文件（`target`）或 `--cached` Diff |
 | `apply_patch` | Fast/Slow | 写入 | 4 级缩进自适应模糊匹配 + Codex `*** Begin Patch` 自由补丁 + `files_json` 多文件事务 + 内联 `verify_cmd`（兼容 `apply_patch`） |
@@ -133,6 +133,7 @@ flowchart TB
 运行期数据位于 `~/.gemini-gravity/`（权限 `0700`）。**`config.json` 与 `mcp.json`（含软链目标）均支持保存即自动热重载**，无需手动重启服务：
 
 - **`~/.gemini-gravity/config.json`**：配置 `allowed_roots`（默认放行 `~/Documents` 与 `~/Projects`）、敏感路径黑名单、高危命令拦截正则及超时预算。
+- **`~/.gemini-gravity/AGENTS.md`**（可选）：全局规则文件（每段新会话或文件哈希变更时自动脱敏注入一次，上限 8 KiB）—— 可执行 `ln -sf ~/.codex/AGENTS.md ~/.gemini-gravity/AGENTS.md` 与 Codex / Claude Code 等多端共用同一份全局规则真源。
 - **`~/.gemini-gravity/mcp.json`**：兼容标准 `mcpServers` 格式挂载任意本地 `stdio` MCP：
 
 ```json

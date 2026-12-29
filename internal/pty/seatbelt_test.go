@@ -2,24 +2,53 @@ package pty
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gemini-gravity/internal/config"
 	"gemini-gravity/internal/policy"
 )
 
+func TestSeatbeltDarwinScratchWhitelistAndDiagnosticHints(t *testing.T) {
+	if !isSafeDarwinScratchDir("/var/folders/ab/cd1234/T") || !isSafeDarwinScratchDir("/private/var/folders/ab/cd1234/C/") || !isSafeDarwinScratchDir("/tmp") {
+		t.Fatalf("expected standard Darwin /var/folders and /tmp dirs to pass safety check")
+	}
+	if isSafeDarwinScratchDir("/"+"Users/someone/Documents") || isSafeDarwinScratchDir("/") || isSafeDarwinScratchDir("") {
+		t.Fatalf("expected non-scratch or home paths to be rejected by isSafeDarwinScratchDir")
+	}
+
+	prof := buildSeatbeltWriteFenceProfile([]string{"~/Documents"})
+	if !strings.Contains(prof, "org.swift.swiftpm") {
+		t.Fatalf("expected SwiftPM cache whitelisted in Seatbelt profile:\n%s", prof)
+	}
+	for _, d := range resolveDarwinUserScratchDirs() {
+		if !strings.Contains(prof, escapeSeatbeltString(d)) {
+			t.Fatalf("expected Darwin user scratch dir %q in Seatbelt profile:\n%s", d, prof)
+		}
+	}
+
+	nestedHint := seatbeltDiagnosticHint("sandbox-exec: sandbox_apply: Operation not permitted\n", 1)
+	if !strings.Contains(nestedHint, "--disable-sandbox") {
+		t.Fatalf("expected nested sandbox_apply hint to recommend --disable-sandbox, got: %q", nestedHint)
+	}
+	writeHint := seatbeltDiagnosticHint("open /outside/file.txt: Operation not permitted\n", 1)
+	if !strings.Contains(writeHint, "ggrav allow") || strings.Contains(writeHint, "--disable-sandbox") {
+		t.Fatalf("expected write-fence hint to recommend ggrav allow, got: %q", writeHint)
+	}
+	if got := seatbeltDiagnosticHint("sandbox_apply: Operation not permitted", 0); got != "" {
+		t.Fatalf("expected empty hint on exitCode=0, got: %q", got)
+	}
+}
+
 func TestCodexExecCommandSeatbeltWriteFenceAndWriteStdin(t *testing.T) {
 	baseTmp := t.TempDir()
 	allowedDir := filepath.Join(baseTmp, "allowed-ws")
-	forbiddenDir := filepath.Join(baseTmp, "forbidden-private")
 	logsDir := filepath.Join(baseTmp, "pty-logs")
 	if err := os.MkdirAll(allowedDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(forbiddenDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -30,10 +59,10 @@ func TestCodexExecCommandSeatbeltWriteFenceAndWriteStdin(t *testing.T) {
 	defer prov.ShutdownAll()
 	ctx := context.Background()
 
-	// 1. Writing inside allowedDir and /tmp succeeds via exec_command (Codex cmd + workdir args)
+	// 1. Writing inside allowedDir, /tmp, and DARWIN_USER_TEMP_DIR succeeds via exec_command
 	okFile := filepath.Join(allowedDir, "inside.txt")
 	rOk, err := prov.Call(ctx, "exec_command", map[string]any{
-		"cmd":     "echo 'hello seatbelt' > '" + okFile + "' && mktemp /tmp/ggrav-sb-XXXXXX",
+		"cmd":     "echo 'hello seatbelt' > '" + okFile + "' && mktemp /tmp/ggrav-sb-XXXXXX && rm -f /tmp/ggrav-sb-*",
 		"workdir": allowedDir,
 	})
 	if err != nil || rOk.IsError {
@@ -46,21 +75,25 @@ func TestCodexExecCommandSeatbeltWriteFenceAndWriteStdin(t *testing.T) {
 		t.Fatalf("expected inside.txt written: %v", stErr)
 	}
 
-	// 2. Writing outside allowed_roots (into sibling forbiddenDir) is blocked by macOS kernel Seatbelt!
+	// 2. Writing outside allowed_roots (into $HOME root, outside allowedDir & /var/folders & /tmp) is blocked by Seatbelt!
 	if SeatbeltAvailable() {
-		badFile := filepath.Join(forbiddenDir, "escaped.txt")
-		rDeny, err := prov.Call(ctx, "exec_command", map[string]any{
-			"cmd":     "echo 'pwned' > '" + badFile + "'",
-			"workdir": allowedDir,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if rDeny.Meta["exit_code"] == 0 {
-			t.Fatalf("expected Seatbelt kernel sandbox to block write outside allowed_roots, but exit_code=0")
-		}
-		if _, stErr := os.Stat(badFile); !os.IsNotExist(stErr) {
-			t.Fatalf("expected %s blocked from creation by Seatbelt!", badFile)
+		home := config.RealUserHomeDir()
+		if home != "" && home != "/" && !isSafeDarwinScratchDir(home) {
+			badFile := filepath.Join(home, fmt.Sprintf(".ggrav-seatbelt-deny-probe-%d", time.Now().UnixNano()))
+			t.Cleanup(func() { _ = os.Remove(badFile) })
+			rDeny, err := prov.Call(ctx, "exec_command", map[string]any{
+				"cmd":     "echo 'pwned' > '" + badFile + "'",
+				"workdir": allowedDir,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rDeny.Meta["exit_code"] == 0 {
+				t.Fatalf("expected Seatbelt kernel sandbox to block write outside allowed_roots (%s), but exit_code=0", badFile)
+			}
+			if _, stErr := os.Stat(badFile); !os.IsNotExist(stErr) {
+				t.Fatalf("expected %s blocked from creation by Seatbelt!", badFile)
+			}
 		}
 	}
 
@@ -86,7 +119,6 @@ func TestCodexExecCommandSeatbeltWriteFenceAndWriteStdin(t *testing.T) {
 		t.Fatalf("write_stdin failed: %v %+v", err, rSend)
 	}
 	if !strings.Contains(rSend.Content[0].Text, "GOT:codex_aligned") {
-		// Poll once with empty chars if output arrived slightly after initial yield
 		rPoll, _ := prov.Call(ctx, "write_stdin", map[string]any{
 			"session_id":    sid,
 			"chars":         "",
