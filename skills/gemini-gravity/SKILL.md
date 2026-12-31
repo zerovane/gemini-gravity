@@ -21,14 +21,15 @@ When working on local codebases, notes, spreadsheets, or terminal tasks through 
 - **Two flexible patch styles** (both automatically backed up in Change Time Machine before touching disk):
   1. **Codex Freeform Patch (`patch`)**: Pass `*** Begin Patch` ... `*** End Patch` (`*** Add File:`, `*** Update File:`, `*** Move to:`, `*** Delete File:`) with `@@` context hunks and `workdir`.
   2. **Hash-Verified Structured Patch**: Pass `file_path` (or `path`), `file_hash`, and `old_text`/`new_text` (or `edits_json` / `files_json` up to 20 files). Includes indentation-adaptive fuzzy matching so minor whitespace/tab differences resolve cleanly when unique.
-- **Patch + Test + Auto-Rollback in 1 step**: Pass `verify_cmd` and `rollback_on_fail: true` on `apply_patch` to verify builds/tests inline and auto-revert on failure. Use `undo_patch` anytime to list or restore snapshots.
+- **Preflight, Patch + Test & Auto-Rollback**: Pass `dry_run: true` to validate patches without touching disk, or pass `verify_cmd` and `rollback_on_fail: true` on `apply_patch` to verify builds/tests inline and auto-revert on failure (misses automatically include the nearest 6-line file context window). Use `undo_patch` anytime to list or restore snapshots.
+- **Oversized Output Spills**: When a large `exec_command` or `hub_call` output exceeds `16 KB`, the full redacted text is saved to `~/.gemini-gravity/run/spills/spill_*.txt` — pass that path directly to `read_file` (`start_line`/`end_line`) or `grep_files` to inspect middle lines.
 
 ## 4. Seatbelt-Protected PTY (`exec_command` & `write_stdin`)
 - Run commands via `exec_command` (`cmd`, `workdir`, `yield_time_ms` default `18000`, max `20000`). Filesystem writes inside shell commands are kernel-locked by macOS Seatbelt (`sandbox-exec`) to allowed workspace folders + `/tmp`.
 - When promoted to async (`status: "running"`), call `write_stdin` with `session_id` and `cursor`: pass `chars: ""` (or omit `chars`) to poll output up to 20s, pass text in `chars` to send interactive input, or pass `signal: "STOP"` to terminate the entire process group.
 
 ## 5. 2-Step Downstream Local & Remote MCP Hub
-- `hub_list(query: "<keyword>")` searches cached local `stdio` and remote HTTP/SSE tools in `<1ms` and **automatically inlines `inputSchema`** whenever `<= 5` tools match — go straight to `hub_call` (use `hub_schema` only when `> 5` tools match).
+- `hub_list(query: "<keywords>")` runs zero-model tokenized BM25 search across cached local `stdio` and remote HTTP/SSE tool names, descriptions, and parameters in `<1ms` and **automatically inlines `inputSchema`** whenever `<= 5` tools match — go straight to `hub_call` (use `hub_schema` only when `> 5` tools match).
 
 ## 6. Turn-Step Watermark, Doom-Loop Guard & Compaction Fallback
 - If a tool call fails twice with identical arguments, change strategy instead of repeating (a 3rd identical failing call triggers `doom_loop_guard`).

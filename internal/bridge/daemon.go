@@ -48,10 +48,13 @@ type Router struct {
 	fastSem  chan struct{}
 	slowSem  chan struct{}
 	doomLoop doomLoopGuard
+	spiller  *policy.SpillManager
 }
 
 func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig) *Router {
 	guard := policy.NewGuard(cfg, paths.AuditLogFile)
+	guard.AddReadOnlyRoot(paths.SpillsDir)
+	spiller := policy.NewSpillManager(paths.SpillsDir, 32, 32*1024*1024)
 	fsProv := fs.NewProvider(guard, paths.SnapshotsDir)
 	ptyProv := pty.NewProvider(guard, paths.PTYLogsDir)
 	hubProv := mcphub.NewProvider(guard, mcpCfg, paths.MCPCacheFile)
@@ -72,6 +75,7 @@ func NewRouter(paths config.Paths, cfg *config.Config, mcpCfg *config.MCPConfig)
 		lanes:     make(map[string]protocol.Lane),
 		fastSem:   make(chan struct{}, 16),
 		slowSem:   make(chan struct{}, 8),
+		spiller:   spiller,
 	}
 	if info, err := os.Stat(paths.ConfigFile); err == nil {
 		r.cfgModTime = info.ModTime()
@@ -408,14 +412,28 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 		res = protocol.TextResult("", nil)
 	}
 
-	// Enforce response payload budget across all tools.
+	// Enforce response payload budget across all tools (spilling full UTF-8 text to 0600 scratch file).
 	truncatedAny := false
+	lastSpillPath := ""
+	lastSpillLines := 0
 	for i := range res.Content {
 		if res.Content[i].Type == "text" {
-			trimmed, trunc := policy.TruncatePayload(res.Content[i].Text, cfg.MaxPayloadBytes)
-			res.Content[i].Text = trimmed
-			if trunc {
-				truncatedAny = true
+			if !isInternalUI && r.spiller != nil {
+				trimmed, trunc, spPath, spLines := r.spiller.TruncateAndSpill(canonicalName, res.Content[i].Text, cfg.MaxPayloadBytes)
+				res.Content[i].Text = trimmed
+				if trunc {
+					truncatedAny = true
+					if spPath != "" {
+						lastSpillPath = spPath
+						lastSpillLines = spLines
+					}
+				}
+			} else {
+				trimmed, trunc := policy.TruncatePayload(res.Content[i].Text, cfg.MaxPayloadBytes)
+				res.Content[i].Text = trimmed
+				if trunc {
+					truncatedAny = true
+				}
 			}
 		}
 	}
@@ -426,6 +444,10 @@ func (r *Router) CallToolWithTimeout(parentCtx context.Context, name string, arg
 	res.Meta["lane"] = string(lane)
 	if truncatedAny {
 		res.Meta["truncated"] = true
+		if lastSpillPath != "" {
+			res.Meta["spill_path"] = lastSpillPath
+			res.Meta["spill_lines"] = lastSpillLines
+		}
 	}
 
 	status := "ok"

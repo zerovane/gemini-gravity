@@ -171,7 +171,7 @@ description: Use gemini-gravity Codex-aligned local MCP tools for macOS workspac
 1. Explore with list_dir (flags workspace AGENTS.md/CLAUDE.md) or grep_files (returns inline [file_hashes]), inspect large file skeletons via read_file(outline: true), batch-read up to 20 files via read_file(paths_json), and inspect local images via view_image(path).
 2. Edit safely with apply_patch (supports Codex '*** Begin Patch' multi-file patches, indentation-tolerant old_text/new_text, or files_json + inline verify_cmd & rollback_on_fail: true); restore any change via undo_patch.
 3. Run commands in Seatbelt-protected 120x40 PTYs via exec_command (cmd, workdir, yield_time_ms); interact or poll output (empty chars) via write_stdin, and terminate servers with write_stdin(signal: "STOP").
-4. Search and invoke local stdio & remote HTTP/SSE MCP tools via hub_list (auto-inlines schema when <= 5 tools match) and hub_call.
+4. Search and invoke local stdio & remote HTTP/SSE MCP tools via hub_list (tokenized BM25 search; auto-inlines schema when <= 5 tools match) and hub_call; oversized outputs auto-spill to ~/.gemini-gravity/run/spills/ for read_file/grep_files slicing.
 5. On [gravity: step_watermark], save progress via checkpoint_note on apply_patch/undo_patch; if custom MCP tools drop after compaction, fallback via /tmp/gemini-gravity-$(id -u)/ggrav call <tool> '<json>'.
 `
 

@@ -194,6 +194,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 					"files_json":       map[string]any{"type": "string", "description": "Optional JSON array of per-file patch specs for transactional multi-file edits"},
 					"create":           map[string]any{"type": "boolean", "description": "Set true to create a new file"},
 					"replace_all":      map[string]any{"type": "boolean", "description": "Replace all occurrences of old_text instead of requiring unique match"},
+					"dry_run":          map[string]any{"type": "boolean", "description": "Validate file_hash and all patch hunks in memory and return diff preview without modifying disk or creating snapshots"},
 					"verify_cmd":       map[string]any{"type": "string", "description": "Optional shell command (e.g. 'go test ./...') run immediately after commit in the same step"},
 					"verify_cwd":       map[string]any{"type": "string", "description": "Optional working directory inside allowed_roots for verify_cmd"},
 					"rollback_on_fail": map[string]any{"type": "boolean", "description": "Automatically revert this snapshot if verify_cmd exits non-zero"},
@@ -363,7 +364,7 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 	if query == "" {
 		return protocol.ErrorResult("query (or pattern) is required"), nil
 	}
-	resolved, err := p.guard.ResolvePath(rawPath, "")
+	resolved, err := p.guard.ResolveReadPath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
@@ -519,7 +520,7 @@ func (p *Provider) handleSearch(ctx context.Context, args map[string]any) (*prot
 			}
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() > 2*1024*1024 {
+		if err != nil || info.Size() > 2*1024*1024 || isDatalessCloudPlaceholder(info) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -672,7 +673,7 @@ func parseBatchReadItems(args map[string]any, defaultStart, defaultEnd int, hasD
 }
 
 func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string, map[string]any, error) {
-	resolved, err := p.guard.ResolvePath(rawPath, "")
+	resolved, err := p.guard.ResolveReadPath(rawPath, "")
 	if err != nil {
 		return "", nil, err
 	}
@@ -682,6 +683,9 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 	}
 	if info.IsDir() {
 		return "", nil, fmt.Errorf("%s is a directory; use list_dir instead", resolved)
+	}
+	if isDatalessCloudPlaceholder(info) {
+		return "", nil, datalessPlaceholderError(resolved)
 	}
 	if info.Size() > maxReadableFileBytes {
 		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use grep_files or exec_command to inspect slices", resolved, info.Size())
@@ -724,7 +728,7 @@ func (p *Provider) readOneSlice(rawPath string, startLine, endLine int) (string,
 }
 
 func (p *Provider) readOneOutline(rawPath string) (string, map[string]any, error) {
-	resolved, err := p.guard.ResolvePath(rawPath, "")
+	resolved, err := p.guard.ResolveReadPath(rawPath, "")
 	if err != nil {
 		return "", nil, err
 	}
@@ -734,6 +738,9 @@ func (p *Provider) readOneOutline(rawPath string) (string, map[string]any, error
 	}
 	if info.IsDir() {
 		return "", nil, fmt.Errorf("%s is a directory; use list_dir instead", resolved)
+	}
+	if isDatalessCloudPlaceholder(info) {
+		return "", nil, datalessPlaceholderError(resolved)
 	}
 	if info.Size() > maxReadableFileBytes {
 		return "", nil, fmt.Errorf("file %s is too large (%d bytes, max 10 MiB); use grep_files or exec_command to inspect slices", resolved, info.Size())
@@ -1256,6 +1263,11 @@ func (p *Provider) handleBatchPatch(ctx context.Context, specs []map[string]any,
 		prepared[i] = pf
 	}
 
+	if boolArg(outerArgs, "dry_run", false) {
+		releaseLocks()
+		return buildDryRunResult(prepared), nil
+	}
+
 	// Phase 2: Persist batch snapshot before modifying target files.
 	snapID, err := p.createBatchSnapshot(prepared)
 	if err != nil {
@@ -1424,9 +1436,6 @@ func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*proto
 		if !hasNewText {
 			return protocol.ErrorResult("new_text is required when create=true"), nil
 		}
-		if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
-			return protocol.ErrorResult(fmt.Sprintf("mkdir failed: %v", err)), nil
-		}
 		updated = newText
 	} else {
 		if !existed {
@@ -1460,6 +1469,23 @@ func (p *Provider) handlePatch(ctx context.Context, args map[string]any) (*proto
 	if existed {
 		if fi, statErr := os.Stat(resolved); statErr == nil {
 			perm = fi.Mode().Perm()
+		}
+	}
+
+	if boolArg(args, "dry_run", false) {
+		releaseLock()
+		return buildDryRunResult([]*preparedFilePatch{{
+			rawPath:  rawPath,
+			resolved: resolved,
+			existed:  existed,
+			oldBytes: oldBytes,
+			updated:  updated,
+			perm:     perm,
+		}}), nil
+	}
+	if createMode {
+		if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+			return protocol.ErrorResult(fmt.Sprintf("mkdir failed: %v", err)), nil
 		}
 	}
 
@@ -2014,43 +2040,144 @@ func parsePatchEdits(args map[string]any) ([]patchEdit, bool, error) {
 	return edits, true, nil
 }
 
-func closestLineHint(content, needle string) string {
-	var anchor string
-	for _, l := range strings.Split(strings.ReplaceAll(needle, "\r\n", "\n"), "\n") {
-		t := strings.TrimSpace(l)
-		if t == "" {
+func buildDryRunResult(prepared []*preparedFilePatch) *protocol.ToolResult {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("[dry_run: true — validated %d file(s); 0 files modified on disk]\n", len(prepared)))
+	fileMetas := make([]map[string]any, 0, len(prepared))
+	for _, pf := range prepared {
+		if pf.deleteFile {
+			sb.WriteString(fmt.Sprintf("\n## %s (would delete)\n", pf.resolved))
+			fileMetas = append(fileMetas, map[string]any{"path": pf.resolved, "deleted": true})
 			continue
 		}
-		if anchor == "" {
-			anchor = t
+		nh := shortHash([]byte(pf.updated))
+		sb.WriteString(fmt.Sprintf("\n## %s (would_become_file_hash: %s)\n%s", pf.resolved, nh, buildSimpleDiff(pf.resolved, string(pf.oldBytes), pf.updated)))
+		fileMetas = append(fileMetas, map[string]any{"path": pf.resolved, "would_become_file_hash": nh})
+	}
+	return protocol.TextResult(sb.String(), map[string]any{
+		"dry_run":     true,
+		"batch_count": len(prepared),
+		"files":       fileMetas,
+	})
+}
+
+func closestLineHint(content, needle string) string {
+	var needleLines []string
+	for _, l := range strings.Split(strings.ReplaceAll(needle, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if _, rest, ok := parseNumberedLinePrefix(t); ok && strings.TrimSpace(rest) != "" {
+			t = strings.TrimSpace(rest)
 		}
-		if len(t) >= 6 {
-			anchor = t
-			break
+		if t != "" {
+			needleLines = append(needleLines, t)
 		}
 	}
-	if anchor == "" {
+	if len(needleLines) == 0 {
 		return ""
 	}
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if len(lines) == 0 {
+		return ""
+	}
+
+	anchor := needleLines[0]
+	for _, nl := range needleLines {
+		if len(nl) >= 6 {
+			anchor = nl
+			break
+		}
+	}
 	anchorLower := strings.ToLower(anchor)
-	bestLine := 0
+	needleToks := collectHintTokens(strings.Join(needleLines, " "))
+
+	bestIdx := -1
+	bestScore := 0.0
+	winSpan := len(needleLines)
+	if winSpan > 6 {
+		winSpan = 6
+	}
+	if winSpan < 1 {
+		winSpan = 1
+	}
+
 	for idx, l := range lines {
 		t := strings.TrimSpace(l)
 		if t == "" {
 			continue
 		}
+		sc := 0.0
+		tLower := strings.ToLower(t)
 		if t == anchor {
-			return fmt.Sprintf(" (closest match near line %d — inspect around that line with read_file)", idx+1)
+			sc += 5.0
+		} else if strings.Contains(tLower, anchorLower) || (len(tLower) >= 8 && strings.Contains(anchorLower, tLower)) {
+			sc += 3.0
 		}
-		if bestLine == 0 && (strings.Contains(strings.ToLower(t), anchorLower) || (len(t) >= 8 && strings.Contains(anchorLower, strings.ToLower(t)))) {
-			bestLine = idx + 1
+		if len(needleToks) > 0 {
+			endW := idx + winSpan
+			if endW > len(lines) {
+				endW = len(lines)
+			}
+			winToks := collectHintTokens(strings.Join(lines[idx:endW], " "))
+			hits := 0
+			for tk := range needleToks {
+				if winToks[tk] {
+					hits++
+				}
+			}
+			sc += (2.5 * float64(hits)) / float64(len(needleToks))
+		}
+		if sc > bestScore {
+			bestScore = sc
+			bestIdx = idx
 		}
 	}
-	if bestLine > 0 {
-		return fmt.Sprintf(" (closest match near line %d — inspect around that line with read_file)", bestLine)
+
+	if bestIdx < 0 || bestScore < 0.75 {
+		return ""
 	}
-	return ""
+	bestLine := bestIdx + 1
+	startL := bestLine - 2
+	if startL < 1 {
+		startL = 1
+	}
+	endL := startL + 5
+	if endL > len(lines) {
+		endL = len(lines)
+		if endL-5 >= 1 {
+			startL = endL - 5
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf(" (closest match near line %d [lines %d-%d]:\n", bestLine, startL, endL))
+	for ln := startL; ln <= endL; ln++ {
+		preview := lines[ln-1]
+		if len(preview) > 140 {
+			preview = preview[:137] + "..."
+		}
+		sb.WriteString(fmt.Sprintf("  %d: %s\n", ln, preview))
+	}
+	sb.WriteString(")")
+	return sb.String()
+}
+
+func collectHintTokens(s string) map[string]bool {
+	out := make(map[string]bool, 12)
+	var cur []rune
+	flush := func() {
+		if len(cur) >= 3 {
+			out[strings.ToLower(string(cur))] = true
+		}
+		cur = cur[:0]
+	}
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			cur = append(cur, r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+	return out
 }
 
 type diffOp struct {

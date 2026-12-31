@@ -477,7 +477,7 @@ func (p *Provider) ListTools() []protocol.ToolSpec {
 	return []protocol.ToolSpec{
 		{
 			Name:        "hub_list",
-			Description: "List configured downstream local and remote HTTP/SSE MCP servers and their cached tools (<1ms, no cold start). Supports query keyword search and server filtering, and auto-inlines inputSchema when <=5 tools match.",
+			Description: "List configured downstream local and remote HTTP/SSE MCP servers and their cached tools (<1ms, no cold start). Uses tokenized BM25 ranking over tool names, descriptions, and inputSchema parameters when query is set, and auto-inlines inputSchema when <=5 tools match.",
 			Lane:        protocol.LaneFast,
 			Annotations: protocol.ToolAnnotations{ReadOnlyHint: true, IdempotentHint: true},
 			InputSchema: map[string]any{
@@ -583,20 +583,41 @@ func (p *Provider) handleList(ctx context.Context, args map[string]any) (*protoc
 				defer cancel()
 			}
 			tools, stateLabel, err := p.getToolsWithState(srvCtx, srvName, refresh)
-			if qLower != "" && err == nil {
-				filtered := make([]DownstreamTool, 0, len(tools))
-				for _, t := range tools {
-					hay := strings.ToLower(srvName + "." + t.Name + " " + t.Description)
-					if strings.Contains(hay, qLower) {
-						filtered = append(filtered, t)
-					}
-				}
-				tools = filtered
-			}
 			results[i] = srvResult{name: srvName, state: stateLabel, tools: tools, err: err}
 		}(idx, name)
 	}
 	wg.Wait()
+
+	if qLower != "" {
+		var allCandidates []ScoredServerTool
+		srvIndex := make(map[string]int, len(results))
+		for i, r := range results {
+			srvIndex[r.name] = i
+			if r.err != nil {
+				continue
+			}
+			for _, t := range r.tools {
+				allCandidates = append(allCandidates, ScoredServerTool{Server: r.name, Tool: t})
+			}
+			results[i].tools = nil
+		}
+		ranked := rankToolsBM25(allCandidates, query, 15)
+		srvBestScore := make(map[string]float64, len(results))
+		for _, item := range ranked {
+			idx := srvIndex[item.Server]
+			results[idx].tools = append(results[idx].tools, item.Tool)
+			if item.Score > srvBestScore[item.Server] {
+				srvBestScore[item.Server] = item.Score
+			}
+		}
+		sort.SliceStable(results, func(i, j int) bool {
+			si, sj := srvBestScore[results[i].name], srvBestScore[results[j].name]
+			if si != sj {
+				return si > sj
+			}
+			return results[i].name < results[j].name
+		})
+	}
 
 	totalTools := 0
 	for _, r := range results {
@@ -683,6 +704,12 @@ func (p *Provider) handleSchema(ctx context.Context, args map[string]any) (*prot
 	serverName, toolName, err := splitTarget(target)
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
+	}
+	p.mu.Lock()
+	preCfg, hasPreCfg := p.configs[serverName]
+	p.mu.Unlock()
+	if hasPreCfg && !preCfg.Disabled && !toolAllowed(toolName, preCfg) {
+		return protocol.ErrorResult(fmt.Sprintf("tool %q is excluded by mcp.json policy for %q", toolName, serverName)), nil
 	}
 	tools, _, err := p.getTools(ctx, serverName, false)
 	if err != nil {
@@ -774,6 +801,12 @@ func (p *Provider) handleCall(ctx context.Context, args map[string]any) (*protoc
 		return protocol.ErrorResult(err.Error() + p.cachedToolSchemaHint(serverName, toolName)), nil
 	}
 
+	p.mu.Lock()
+	preCfg, hasPreCfg := p.configs[serverName]
+	p.mu.Unlock()
+	if hasPreCfg && !preCfg.Disabled && !toolAllowed(toolName, preCfg) {
+		return protocol.ErrorResult(fmt.Sprintf("tool %q is excluded by mcp.json policy for %q", toolName, serverName)), nil
+	}
 	client, cfg, err := p.ensureClient(serverName)
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil

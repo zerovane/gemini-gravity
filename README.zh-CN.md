@@ -120,11 +120,11 @@ flowchart TB
 | `read_file` | Fast | 只读 | 单文件、`outline: true` 零索引 AST/结构化符号骨架（`[L起-L止]`）或 `paths_json` 20 文件单步批读，图片自动多模态直读（兼容 `fs_read`） |
 | `view_image` | Fast | 只读 | 原生读取本地 `.png`/`.jpg`/`.gif`/`.webp` 截图或设计稿（上限 8 MiB），返回带宽高尺寸的多模态图片块 |
 | `git_status_diff` | Fast | 只读 | 查看 `git status --short` 及全局统计（`stat_only`）、单文件（`target`）或 `--cached` Diff |
-| `apply_patch` | Fast/Slow | 写入 | 4 级缩进自适应模糊匹配 + Codex `*** Begin Patch` 自由补丁 + `files_json` 多文件事务 + 内联 `verify_cmd`（兼容 `apply_patch`） |
+| `apply_patch` | Fast/Slow | 写入 | 5 级模糊匹配（含误粘行号自动剥离与失败近邻上下文提示）+ `dry_run` 预检 + Codex `*** Begin Patch` + 内联 `verify_cmd`（兼容 `writer_patch`） |
 | `undo_patch` | Fast | 写入 | 改动时光机：按 `snapshot_id` 一键回滚单文件或批量事务，或读写防 Compact 跨轮断点账本（兼容 `undo_patch`） |
 | `exec_command` | Slow | 执行 | macOS 内核 Seatbelt（`sandbox-exec`）写入围栏保护的 `120x40` PTY（18–20s 同步窗口 + 智能日志脱水，兼容 `term_run`） |
 | `write_stdin` | Slow | 执行 | 合并交互与轮询：传 `chars` 输入内容，留空按 `cursor` 轮询 20s 输出（附子进程诊断），或发 `CTRL_C`/`STOP`（兼容 `write_stdin`、`term_input`） |
-| `hub_list` | Fast | 只读 | `<1ms` 搜索本地 `stdio` 与远程 HTTP/SSE 工具；匹配 `<=5` 个工具时自动内联 `inputSchema` |
+| `hub_list` | Fast | 只读 | `<1ms` 零模型分词 BM25 搜索本地 `stdio` 与远程 HTTP/SSE 工具；匹配 `<=5` 个工具时自动内联 `inputSchema` |
 | `hub_schema` | Fast | 只读 | 按需查看指定 `server.tool` 的完整入参 JSON Schema |
 | `hub_call` | Slow | 执行 | 调用下游本地或远程 MCP 工具（入参校验失败时自动附带缓存的 `inputSchema`，省去反查步数） |
 

@@ -30,11 +30,29 @@ var (
 
 // Guard enforces workspace roots, sensitive path blocking, command denylist, and sanitized auditing.
 type Guard struct {
-	mu           sync.RWMutex
-	cfg          *config.Config
-	auditFile    string
-	denyCmdRegex []*regexp.Regexp
-	auditMu      sync.Mutex
+	mu            sync.RWMutex
+	cfg           *config.Config
+	auditFile     string
+	denyCmdRegex  []*regexp.Regexp
+	readOnlyRoots []string
+	auditMu       sync.Mutex
+}
+
+// AddReadOnlyRoot registers an internal read-only scratch directory (such as ~/.gemini-gravity/run/spills)
+// that read_file and grep_files may inspect via ResolveReadPath without granting write access in ResolvePath.
+func (g *Guard) AddReadOnlyRoot(dir string) {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, existing := range g.readOnlyRoots {
+		if existing == dir {
+			return
+		}
+	}
+	g.readOnlyRoots = append(g.readOnlyRoots, dir)
 }
 
 func NewGuard(cfg *config.Config, auditFile string) *Guard {
@@ -61,8 +79,18 @@ func (g *Guard) Config() *config.Config {
 	return g.cfg
 }
 
-// ResolvePath resolves symlinks safely (including non-existent leaf files) and checks allowlist/denylist.
+// ResolvePath resolves symlinks safely (including non-existent leaf files) and enforces writable allowed_roots + denylist.
 func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
+	return g.resolvePathInternal(rawPath, profile, false)
+}
+
+// ResolveReadPath resolves symlinks safely and permits reading from allowed_roots as well as
+// internal read-only scratch directories registered via AddReadOnlyRoot (e.g. spilled tool outputs).
+func (g *Guard) ResolveReadPath(rawPath string, profile string) (string, error) {
+	return g.resolvePathInternal(rawPath, profile, true)
+}
+
+func (g *Guard) resolvePathInternal(rawPath string, profile string, includeReadOnly bool) (string, error) {
 	if strings.TrimSpace(rawPath) == "" {
 		return "", fmt.Errorf("path is required")
 	}
@@ -78,6 +106,7 @@ func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
 
 	g.mu.RLock()
 	cfg := g.cfg
+	roExtra := append([]string(nil), g.readOnlyRoots...)
 	g.mu.RUnlock()
 
 	roots := cfg.AllowedRoots
@@ -87,8 +116,15 @@ func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
 		}
 	}
 
+	candidates := roots
+	if includeReadOnly && len(roExtra) > 0 {
+		candidates = make([]string, 0, len(roots)+len(roExtra))
+		candidates = append(candidates, roots...)
+		candidates = append(candidates, roExtra...)
+	}
+
 	allowed := false
-	for _, r := range roots {
+	for _, r := range candidates {
 		rAbs, err := filepath.Abs(config.ExpandHome(r))
 		if err != nil {
 			continue
@@ -114,13 +150,18 @@ func (g *Guard) ResolvePath(rawPath string, profile string) (string, error) {
 	return resolved, nil
 }
 
+// CheckCommand validates both the full command string and every quote-aware pipeline / subshell
+// segment (';', '&&', '||', '|', '$(...)', backticks, '(...)') against DenyCommandPatterns.
 func (g *Guard) CheckCommand(cmd string) error {
 	g.mu.RLock()
 	regexes := g.denyCmdRegex
 	g.mu.RUnlock()
-	for _, re := range regexes {
-		if re.MatchString(cmd) {
-			return fmt.Errorf("command blocked by security policy (matches %q)", re.String())
+	segments := extractShellCheckTargets(cmd)
+	for _, seg := range segments {
+		for _, re := range regexes {
+			if re.MatchString(seg) {
+				return fmt.Errorf("command blocked by security policy (matches %q)", re.String())
+			}
 		}
 	}
 	return nil

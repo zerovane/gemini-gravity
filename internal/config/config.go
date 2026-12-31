@@ -162,6 +162,7 @@ type Paths struct {
 	UITokenFile    string
 	CheckpointFile string
 	AgentsMDFile   string
+	SpillsDir      string
 }
 
 // IsSandboxedHome reports whether dir is an isolated client command sandbox home
@@ -213,11 +214,12 @@ func ResolvePaths() Paths {
 		UITokenFile:    filepath.Join(base, "run", "ui.token"),
 		CheckpointFile: filepath.Join(base, "run", "checkpoint.json"),
 		AgentsMDFile:   filepath.Join(base, "AGENTS.md"),
+		SpillsDir:      filepath.Join(base, "run", "spills"),
 	}
 }
 
 func (p Paths) EnsureDirs() error {
-	dirs := []string{p.HomeDir, p.RunDir, p.SnapshotsDir, p.LogsDir, p.PTYLogsDir, p.CacheDir}
+	dirs := []string{p.HomeDir, p.RunDir, p.SpillsDir, p.SnapshotsDir, p.LogsDir, p.PTYLogsDir, p.CacheDir}
 	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err

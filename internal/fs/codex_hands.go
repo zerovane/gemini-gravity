@@ -123,13 +123,16 @@ func (p *Provider) tryReadSingleImage(rawPath string) (*protocol.ToolResult, boo
 	if !isImageExtension(rawPath) {
 		return nil, false
 	}
-	resolved, err := p.guard.ResolvePath(rawPath, "")
+	resolved, err := p.guard.ResolveReadPath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), true
 	}
 	fi, err := os.Stat(resolved)
 	if err != nil || fi.IsDir() || fi.Size() > maxViewImageBytes {
 		return nil, false
+	}
+	if isDatalessCloudPlaceholder(fi) {
+		return protocol.ErrorResult(datalessPlaceholderError(resolved).Error()), true
 	}
 	data, err := os.ReadFile(resolved)
 	if err != nil {
@@ -172,7 +175,7 @@ func (p *Provider) handleViewImage(args map[string]any) (*protocol.ToolResult, e
 	if rawPath == "" {
 		return protocol.ErrorResult("path is required"), nil
 	}
-	resolved, err := p.guard.ResolvePath(rawPath, "")
+	resolved, err := p.guard.ResolveReadPath(rawPath, "")
 	if err != nil {
 		return protocol.ErrorResult(err.Error()), nil
 	}
@@ -182,6 +185,9 @@ func (p *Provider) handleViewImage(args map[string]any) (*protocol.ToolResult, e
 	}
 	if fi.IsDir() {
 		return protocol.ErrorResult(fmt.Sprintf("%s is a directory, not an image file", config.TildePath(resolved))), nil
+	}
+	if isDatalessCloudPlaceholder(fi) {
+		return protocol.ErrorResult(datalessPlaceholderError(resolved).Error()), nil
 	}
 	if fi.Size() > maxViewImageBytes {
 		return protocol.ErrorResult(fmt.Sprintf("image %s is too large (%d bytes, max 8 MiB)", config.TildePath(resolved), fi.Size())), nil
@@ -405,8 +411,85 @@ func fuzzyReplaceText(content, oldText, newText string, replaceAll bool) (string
 		return strings.Join(resultLines, lineSep), tier.name, nil
 	}
 
+	// Tier 5: Strip accidentally pasted read_file sequential line-number prefixes (e.g. "42: code")
+	if strippedOld, okOld := stripSequentialLinePrefixes(oldLines); okOld {
+		retryNew := newText
+		if len(newLines) > 0 {
+			if strippedNew, okNew := stripSequentialLinePrefixes(newLines); okNew {
+				retryNew = strings.Join(strippedNew, lineSep)
+			}
+		}
+		if out, _, retryErr := fuzzyReplaceText(content, strings.Join(strippedOld, lineSep), retryNew, replaceAll); retryErr == nil {
+			return out, "line_num_stripped", nil
+		}
+	}
+
 	hint := closestLineHint(content, oldText)
 	return "", "", fmt.Errorf("old_text not found in file%s", hint)
+}
+
+// stripSequentialLinePrefixes detects and strips read_file "N: " prefixes ONLY when every
+// non-empty line in lines carries a strictly consecutive (+1) positive integer line prefix.
+func stripSequentialLinePrefixes(lines []string) ([]string, bool) {
+	if len(lines) == 0 {
+		return nil, false
+	}
+	out := make([]string, len(lines))
+	expectedNum := -1
+	nonEmptyCount := 0
+	for i, ln := range lines {
+		if strings.TrimSpace(ln) == "" {
+			out[i] = ""
+			if expectedNum > 0 {
+				expectedNum++
+			}
+			continue
+		}
+		num, rest, ok := parseNumberedLinePrefix(ln)
+		if !ok {
+			return nil, false
+		}
+		if expectedNum > 0 && num != expectedNum {
+			return nil, false
+		}
+		expectedNum = num + 1
+		nonEmptyCount++
+		out[i] = rest
+	}
+	if nonEmptyCount == 0 {
+		return nil, false
+	}
+	return out, true
+}
+
+func parseNumberedLinePrefix(ln string) (int, string, bool) {
+	trimmedLeft := strings.TrimLeft(ln, " 	")
+	colonIdx := strings.IndexByte(trimmedLeft, ':')
+	if colonIdx <= 0 || colonIdx > 7 {
+		return 0, "", false
+	}
+	num := 0
+	for i := 0; i < colonIdx; i++ {
+		ch := trimmedLeft[i]
+		if ch < '0' || ch > '9' {
+			return 0, "", false
+		}
+		num = num*10 + int(ch-'0')
+	}
+	if num <= 0 {
+		return 0, "", false
+	}
+	rest := trimmedLeft[colonIdx+1:]
+	if rest == "" {
+		return num, "", true
+	}
+	if rest[0] != ' ' && rest[0] != '	' {
+		return 0, "", false
+	}
+	if rest[0] == ' ' {
+		rest = rest[1:]
+	}
+	return num, rest, true
 }
 
 // --- 3. Codex Freeform '*** Begin Patch ... *** End Patch' Engine ---
@@ -625,7 +708,13 @@ func seekSequenceFrom(fileLines, pattern []string, startFrom int) (int, string, 
 			return -1, "", fmt.Errorf("hunk context matched %d ambiguous locations; include more surrounding context lines", len(allMatches))
 		}
 	}
-	return -1, "", fmt.Errorf("hunk context not found in file (first line: %q)", pattern[0])
+	if strippedPat, ok := stripSequentialLinePrefixes(pattern); ok {
+		if pos, _, retryErr := seekSequenceFrom(fileLines, strippedPat, startFrom); retryErr == nil {
+			return pos, "line_num_stripped", nil
+		}
+	}
+	hint := closestLineHint(strings.Join(fileLines, "\n"), strings.Join(pattern, "\n"))
+	return -1, "", fmt.Errorf("hunk context not found in file (first line: %q)%s", pattern[0], hint)
 }
 
 func applyCodexHunksInMemory(original string, hunks []codexPatchHunk) (string, error) {
@@ -901,6 +990,11 @@ func (p *Provider) handleCodexFreeformPatch(ctx context.Context, rawPatch string
 				})
 			}
 		}
+	}
+
+	if boolArg(outerArgs, "dry_run", false) {
+		releaseLocks()
+		return buildDryRunResult(prepared), nil
 	}
 
 	// Phase 2: Snapshot into Change Time Machine
